@@ -91,6 +91,7 @@ type DebugFlags struct {
 	AArch64LdStLog        int    `help:"print AArch64 LdSt optimization log"`
 	BlockPredict          int    `help:"schedule blocks using predicted branch information" concurrent:"ok"`
 	BlockPredictLog       int    `help:"print information about branch prediction"`
+	Go119UseJumpTables    int    `help:"allow to use jump tables"`
 
 	ConcurrentOk bool // true if only concurrentOk flags seen
 }
