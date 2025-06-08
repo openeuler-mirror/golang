@@ -134,4 +134,7 @@ type Flags struct {
 
 	// WideTrie uses larger children group in sync.hashtriemap
 	WideTrie bool
+
+	// MemmoveOpt enables fast memmove
+	MemmoveOpt bool
 }
