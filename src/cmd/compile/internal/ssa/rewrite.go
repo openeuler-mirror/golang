@@ -2605,6 +2605,10 @@ func rewriteStructLoad(v *Value) *Value {
 	return v
 }
 
+func isEnableAggressiveProve() bool {
+	return base.Flag.AggressiveProve
+}
+
 func rewriteStructStore(v *Value) *Value {
 	b := v.Block
 	dst := v.Args[0]
