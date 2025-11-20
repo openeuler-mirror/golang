@@ -918,6 +918,23 @@ func gcStart(trigger gcTrigger) {
 	gcBgMarkPrepare() // Must happen before assists are enabled.
 	gcPrepareMarkRoots()
 
+	// Goroutine leak detection decides whether a blocked goroutine is still
+	// runnable by testing the mark bit of the synchronization object it is
+	// blocked on. The tinysize experiment raises the size under which noscan
+	// objects are combined into a shared tiny block, so such an object (a
+	// 16-byte sync.WaitGroup, say) can now come out of one, and the
+	// gcMarkTinyAllocs call below would blacken its whole block and make it
+	// look reachable, hiding a real leak. Retire the active blocks first so
+	// that this cycle marks them through ordinary reachability only.
+	if goexperiment.TinySize && work.goroutineLeak.enabled {
+		for _, pp := range allp {
+			if c := pp.mcache; c != nil {
+				c.tiny = 0
+				c.tinyoffset = 0
+			}
+		}
+	}
+
 	// Mark all active tinyalloc blocks. Since we're
 	// allocating from these, they need to be black like
 	// other allocations. The alternative is to blacken

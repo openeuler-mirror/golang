@@ -127,8 +127,15 @@ const (
 	_64bit = 1 << (^uintptr(0) >> 63) / 2
 
 	// Tiny allocator parameters, see "Tiny allocator" comment in malloc.go.
-	_TinySize      = gc.TinySize
-	_TinySizeClass = int8(gc.TinySizeClass)
+	//
+	// gc.TinySize is the baseline block size that internal/runtime/gc and the
+	// size-specialized allocators in malloc_generated.go are generated for.
+	// The tinysize experiment doubles the block the runtime actually combines
+	// into, moving it up one power-of-two size class. mallocinit checks that
+	// the resulting class really has that element size.
+	_TinySizeMultiple = 1 + goexperiment.TinySizeInt
+	_TinySize         = gc.TinySize * _TinySizeMultiple
+	_TinySizeClass    = int8(gc.TinySizeClass * _TinySizeMultiple)
 
 	_FixAllocChunk = 16 << 10 // Chunk size for FixAlloc
 
@@ -1290,8 +1297,15 @@ func mallocgcTiny(size uintptr, typ *_type) (unsafe.Pointer, uintptr) {
 	}
 	x := unsafe.Pointer(v)
 	if !goexperiment.ClearSpan || span.needzero != 0 {
-		(*[2]uint64)(x)[0] = 0
-		(*[2]uint64)(x)[1] = 0
+		if goexperiment.TinySize {
+			(*[4]uint64)(x)[0] = 0
+			(*[4]uint64)(x)[1] = 0
+			(*[4]uint64)(x)[2] = 0
+			(*[4]uint64)(x)[3] = 0
+		} else {
+			(*[2]uint64)(x)[0] = 0
+			(*[2]uint64)(x)[1] = 0
+		}
 	}
 	// See if we need to replace the existing tiny block with the new one
 	// based on amount of remaining free space.

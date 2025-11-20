@@ -2108,6 +2108,25 @@ type specialfinalizer struct {
 
 // Adds a finalizer to the object p. Returns true if it succeeded.
 func addfinalizer(p unsafe.Pointer, f *funcval, nret uintptr, fint *_type, ot *ptrtype) bool {
+	if goexperiment.TinySize {
+		// The tinysize experiment raises the size under which noscan objects
+		// are combined into a shared tiny block, so an object that gets a
+		// dedicated allocation by default can now come out of one.
+		// gcMarkTinyAllocs blackens the whole active tiny block, which would
+		// keep p reachable for as long as its block stays current and prevent
+		// the finalizer from ever running. Retire the block if p came out of
+		// it, so p's liveness is decided by ordinary reachability again.
+		//
+		// Note c is only valid while m is acquired; see #47302.
+		mp := acquirem()
+		c := mp.p.ptr().mcache
+		if c.tiny != 0 && uintptr(p) >= c.tiny && uintptr(p) < c.tiny+c.tinyoffset {
+			c.tiny = 0
+			c.tinyoffset = 0
+		}
+		releasem(mp)
+	}
+
 	lock(&mheap_.speciallock)
 	s := (*specialfinalizer)(mheap_.specialfinalizeralloc.alloc())
 	unlock(&mheap_.speciallock)
@@ -2170,6 +2189,21 @@ type specialCleanup struct {
 // A cleanup id is returned which can be used to uniquely identify
 // the cleanup.
 func addCleanup(p unsafe.Pointer, c cleanupFn) uint64 {
+	if goexperiment.TinySize {
+		// Retire the current tiny block if p came out of it, so that
+		// gcMarkTinyAllocs does not keep p reachable and stop the cleanup
+		// from ever running. See addfinalizer for the full story.
+		//
+		// Note mc is only valid while m is acquired; see #47302.
+		mp := acquirem()
+		mc := mp.p.ptr().mcache
+		if mc.tiny != 0 && uintptr(p) >= mc.tiny && uintptr(p) < mc.tiny+mc.tinyoffset {
+			mc.tiny = 0
+			mc.tinyoffset = 0
+		}
+		releasem(mp)
+	}
+
 	// TODO(mknyszek): Consider pooling specialCleanups on the P
 	// so we don't have to take the lock every time. Just locking
 	// is a considerable part of the cost of AddCleanup. This
