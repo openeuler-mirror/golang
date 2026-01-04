@@ -84,6 +84,14 @@ func ARM64SpecialOperand(name string) arm64.SpecialOperand {
 	return arm64.SPOP_END
 }
 
+func IsARM64ZRegister(reg int) bool {
+	return reg >= arm64.REG_Z0 && reg <= arm64.REG_Z31
+}
+
+func IsARM64PRegister(reg int) bool {
+	return reg >= arm64.REG_P0 && reg <= arm64.REG_P15
+}
+
 // IsARM64ADR reports whether the op (as defined by an arm64.A* constant) is
 // one of the comparison instructions that require special handling.
 func IsARM64ADR(op obj.As) bool {
@@ -143,6 +151,42 @@ func IsARM64CASP(op obj.As) bool {
 	return false
 }
 
+// IsARM64SveDstOnly reports whether the op (as defined by an arm64.A*
+// constant) is one of the PFALSE-like instructions, and can have
+// no source registers that require special handling.
+func IsARM64SveDstOnly(op obj.As) bool {
+	switch op {
+	case arm64.APTRUE, arm64.APTRUES, arm64.APRDFFR, arm64.APFALSE:
+		return true
+	}
+	return false
+}
+
+// IsARM64SvePTEST reports whether the op (as defined by an arm64.A*
+// constant) is PTEST instruction that require special handling.
+func IsARM64SvePTEST(op obj.As) bool {
+	return op == arm64.APTEST
+}
+
+// IsARM64SveINDEX reports whether the op (as defined by an arm64.A*
+// constant) is INDEX instruction that require special handling.
+func IsARM64SveINDEX(op obj.As) bool {
+	return op == arm64.AZINDEX
+}
+
+// IsARM64SveINC reports whether the op (as defined by an arm64.A*
+// constant) is one of the INCB-like instructions that require special
+// handling.
+func IsARM64SveINC(op obj.As) bool {
+	switch op {
+	case arm64.AZINCB, arm64.AZINCH, arm64.AZINCW, arm64.AZINCD,
+		arm64.AZDECB, arm64.AZDECH, arm64.AZDECW, arm64.AZDECD,
+		arm64.AZCNTB, arm64.AZCNTH, arm64.AZCNTW, arm64.AZCNTD:
+		return true
+	}
+	return false
+}
+
 // ARM64Suffix handles the special suffix for the ARM64.
 // It returns a boolean to indicate success; failure means
 // cond was unrecognized.
@@ -174,6 +218,10 @@ func arm64RegisterNumber(name string, n int16) (int16, bool) {
 		if 0 <= n && n <= 31 {
 			return arm64.REG_F0 + n, true
 		}
+	case "P":
+		if 0 <= n && n <= 15 {
+			return arm64.REG_P0 + n, true
+		}
 	case "R":
 		if 0 <= n && n <= 30 { // not 31
 			return arm64.REG_R0 + n, true
@@ -181,6 +229,10 @@ func arm64RegisterNumber(name string, n int16) (int16, bool) {
 	case "V":
 		if 0 <= n && n <= 31 {
 			return arm64.REG_V0 + n, true
+		}
+	case "Z":
+		if 0 <= n && n <= 31 {
+			return arm64.REG_Z0 + n, true
 		}
 	}
 	return 0, false
@@ -236,23 +288,102 @@ func ARM64RegisterArrangement(reg int16, name, arng string) (int64, error) {
 }
 
 // ARM64RegisterListOffset generates offset encoding according to AArch64 specification.
-func ARM64RegisterListOffset(firstReg, regCnt int, arrangement int64) (int64, error) {
+func ARM64RegisterListOffset(a *obj.Addr, name string, firstReg, regCnt int, specifier int64) error {
 	offset := int64(firstReg)
-	switch regCnt {
-	case 1:
-		offset |= 0x7 << 12
-	case 2:
-		offset |= 0xa << 12
-	case 3:
-		offset |= 0x6 << 12
-	case 4:
-		offset |= 0x2 << 12
+	switch name[0] {
+	case 'Z': // [Zt1.B, Zt2.B]
+		if regCnt < 1 || regCnt > 4 {
+			return errors.New("invalid register number in ARM64 register list")
+		}
+		// |11 - 9|  8  -  5  |  4 - 0 |
+		// regCnt | specifier | firstReg
+		offset |= int64(regCnt)<<9 | (specifier&15)<<5
+		// For assembler printing, the information of scalable vector register with datasize is recorded in a.Reg.
+		a.Offset = offset
+		a.Reg = arm64.REG_SVE_VECTOR + int16(firstReg&31) + int16(specifier&15)<<5
+		return nil
+	case 'P': // [Pt1.B, Pt2.B]
+		if regCnt < 1 || regCnt > 4 {
+			return errors.New("invalid register number in ARM64 register list")
+		}
+		// |11 - 9|  8  -  5  |  4 - 0 |
+		// regCnt | specifier | firstReg
+		offset |= int64(regCnt)<<9 | (specifier&15)<<5
+		// For assembler printing, the information of scalable vector register with datasize is recorded in a.Reg.
+		a.Offset = offset
+		a.Reg = arm64.REG_SVE_PREDICATE + int16(firstReg&15) + int16(specifier&15)<<5
+		return nil
+	case 'V': // [Vt1.B8, Vt2.B8]
+		switch regCnt {
+		case 1:
+			offset |= 0x7 << 12
+		case 2:
+			offset |= 0xa << 12
+		case 3:
+			offset |= 0x6 << 12
+		case 4:
+			offset |= 0x2 << 12
+		default:
+			return errors.New("invalid register numbers in ARM64 register list")
+		}
+		offset |= specifier
+		// arm64 uses the 60th bit to differentiate from other archs
+		// For more details, refer to: obj/arm64/list7.go
+		offset |= 1 << 60
+		a.Offset = offset
+		return nil
 	default:
-		return 0, errors.New("invalid register numbers in ARM64 register list")
+		return errors.New("invalid ARM64 register list")
 	}
-	offset |= arrangement
-	// arm64 uses the 60th bit to differentiate from other archs
-	// For more details, refer to: obj/arm64/list7.go
-	offset |= 1 << 60
-	return offset, nil
+}
+
+// ARM64RegisterDatasize parses an ARM64 scalable vector register data size.
+func ARM64RegisterDatasize(datasize string) (int64, error) {
+	var size int64
+	switch datasize {
+	case "B":
+		size = arm64.ARNG_B
+	case "H":
+		size = arm64.ARNG_H
+	case "S":
+		size = arm64.ARNG_S
+	case "D":
+		size = arm64.ARNG_D
+	case "Q":
+		size = arm64.ARNG_Q
+	default:
+		return 0, errors.New("unsupported data size: " + datasize)
+	}
+	return size, nil
+}
+
+// ARM64RegisterScalable parses an ARM64 scalable vector/predicate registers with data size (e.g. Zn.B or Pn.B).
+func ARM64RegisterScalable(ext, name string, reg int16) (int16, error) {
+	var res int16
+	size, err := ARM64RegisterDatasize(ext)
+	if err != nil {
+		return res, err
+	}
+	switch name[0] {
+	case 'Z':
+		res = arm64.REG_SVE_VECTOR + reg&31 + int16(size&15)<<5
+	case 'P':
+		res = arm64.REG_SVE_PREDICATE + reg&31 + int16(size&15)<<5
+	default:
+		return res, errors.New("invalid scalable vector/predicate registers")
+	}
+	return res, nil
+}
+
+// ARM64GoverningPredicateRegister parses an ARM64 governing scalable predicate register (e.g. Pg/M or Pg/Z).
+func ARM64GoverningPredicateRegister(a *obj.Addr, reg int16, predication string) error {
+	switch predication {
+	case "M":
+		a.Reg = arm64.REG_SVE_PREDICATE_M + (reg & 15)
+	case "Z":
+		a.Reg = arm64.REG_SVE_PREDICATE_Z + (reg & 15)
+	default:
+		return errors.New("invalid predication")
+	}
+	return nil
 }
