@@ -31,6 +31,7 @@
 package arm64
 
 import (
+	"cmd/internal/goobj"
 	"cmd/internal/obj"
 	"cmd/internal/objabi"
 	"encoding/binary"
@@ -1432,11 +1433,18 @@ func (c *ctxt7) flushpool(p *obj.Prog) {
 	// Needs to insert a branch before flushing the pool.
 	// We don't need the jump if following an unconditional branch.
 	// TODO: other unconditional operations.
-	if !(p.As == AB || p.As == obj.ARET || p.As == AERET) {
+	// Mark with $d mapping symbol if it is located past end of last instruction, but before next function
+	if !(p.As == AB || p.As == obj.ARET || p.As == AERET) || goobj.EnableMappingSymbols {
 		if c.ctxt.Debugvlog {
 			fmt.Printf("note: flush literal pool at %#x: len=%d ref=%x\n", uint64(p.Pc+4), c.pool.size, c.pool.start)
 		}
-		q := c.newprog()
+		var q *obj.Prog
+		if !goobj.EnableMappingSymbols {
+			q = c.newprog()
+		} else {
+			q = new(obj.Prog)
+			q.Ctxt = c.ctxt
+		}
 		if p.Link == nil {
 			// If p is the last instruction of the function, insert an UNDEF instruction in case the
 			// execution fall through to the pool.
@@ -1450,6 +1458,9 @@ func (c *ctxt7) flushpool(p *obj.Prog) {
 		q.Link = c.blitrl
 		q.Pos = p.Pos
 		c.blitrl = q
+		if goobj.EnableMappingSymbols {
+			c.cursym.Func().Pool = append(c.cursym.Func().Pool, q)
+		}
 	}
 
 	// The line number for constant pool entries doesn't really matter.
