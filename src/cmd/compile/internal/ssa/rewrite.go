@@ -2609,6 +2609,48 @@ func isEnableAggressiveProve() bool {
 	return base.Flag.AggressiveProve
 }
 
+// bytesStringBytesOpt reports whether []byte(string(b)) may skip the
+// intermediate string. Instrumented builds keep slicebytetostring so that
+// the read of b is still reported to the race/msan/asan runtime.
+func bytesStringBytesOpt() bool {
+	return base.Flag.BytesStringBytesOpt && base.Flag.N == 0 && !base.Flag.Cfg.Instrumenting
+}
+
+// bytesStringBytesNote counts the rewrite of the stringtoslicebyte call v,
+// whose argument came from the slicebytetostring call sbts, and describes
+// it with -d=ssa/opt/debug=2. It always returns true.
+func bytesStringBytesNote(v, sbts *Value, how string) bool {
+	f := v.Block.Func
+	f.bytesStringBytesCount++
+	if f.pass.debug > 1 {
+		fmt.Printf("bytesStringBytesOpt: rewriting v%d (stringtoslicebyte of v%d slicebytetostring) in block b%d at %s: %s\n",
+			v.ID, sbts.ID, v.Block.ID, base.FmtPos(v.Pos), how)
+	}
+	return true
+}
+
+// bytesStringBytesCopy returns makeslicecopy(uint8, n, n, ptr) as the
+// results of the stringtoslicebyte call v.
+func bytesStringBytesCopy(v, ptr, n, mem *Value) *Value {
+	b := v.Block
+	f := b.Func
+	tt := &f.Config.Types
+	uptr := types.Types[types.TUNSAFEPTR]
+	slice := v.Type.FieldType(0)
+	sb := b.NewValue0(v.Pos, OpSB, tt.Uintptr)
+	typ := b.NewValue1A(v.Pos, OpAddr, tt.BytePtr, reflectdata.TypeLinksym(types.Types[types.TUINT8]), sb)
+	from := b.NewValue2(v.Pos, OpConvert, uptr, ptr, mem)
+	sym := f.Config.ctxt.LookupABI("runtime.makeslicecopy", obj.ABIInternal)
+	aux := StaticAuxCall(sym, f.ABI1.ABIAnalyzeTypes([]*types.Type{tt.BytePtr, tt.Int, tt.Int, uptr}, []*types.Type{uptr}))
+	call := b.NewValue0A(v.Pos, OpStaticLECall, aux.LateExpansionResultType(), aux)
+	call.AddArgs(typ, n, n, from, mem)
+	call.AuxInt = aux.ArgWidth()
+	p := b.NewValue1I(v.Pos, OpSelectN, uptr, 0, call)
+	m := b.NewValue1I(v.Pos, OpSelectN, types.TypeMem, 1, call)
+	to := b.NewValue2(v.Pos, OpConvert, slice.Elem().PtrTo(), p, m)
+	return b.NewValue2(v.Pos, OpMakeResult, v.Type, b.NewValue3(v.Pos, OpSliceMake, slice, to, n, n), m)
+}
+
 func rewriteStructStore(v *Value) *Value {
 	b := v.Block
 	dst := v.Args[0]

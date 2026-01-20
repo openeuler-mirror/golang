@@ -129,7 +129,8 @@ type CmdFlags struct {
 	PgoProfile         string       "help:\"read profile or pre-process profile from `file`\""
 	ErrorURL           bool         "help:\"print explanatory URL with error message if applicable\""
 
-	AggressiveProve bool "help:\"enable additional rules to prove more bound checks\""
+	AggressiveProve     bool "help:\"enable additional rules to prove more bound checks\""
+	BytesStringBytesOpt bool "help:\"let []byte(string(b)) copy directly from b, via makeslicecopy when it escapes\""
 
 	// Configuration derived from flags; not a flag itself.
 	Cfg struct {
