@@ -6,6 +6,7 @@ package buildcfg
 
 import (
 	"os"
+	"slices"
 	"testing"
 )
 
@@ -122,6 +123,14 @@ func TestGogoarchTags(t *testing.T) {
 				break
 			}
 		}
+	}
+
+	os.Setenv("GOARM64", "v8.0,intrinsicmatchh2")
+	GOARM64 = goarm64()
+	tags = gogoarchTags()
+	want = []string{"arm64.v8.0", "arm64.intrinsicmatchh2"}
+	if !slices.Equal(tags, want) {
+		t.Errorf("gogoarchTags() = %v for GOARM64=v8.0,intrinsicmatchh2, want %v", tags, want)
 	}
 
 	GOARCH = old_goarch

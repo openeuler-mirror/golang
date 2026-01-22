@@ -190,6 +190,10 @@ type Goarm64Features struct {
 	// * FEAT_SHA1, which includes the SHA1* instructions.
 	// * FEAT_SHA256, which includes the SHA256* instructions.
 	Crypto bool
+	// IntrinsicMatchH2 makes internal/runtime/maps use the exact arm64
+	// ctrlGroupMatchH2, which reports no false positive matches. It is
+	// exposed to Go code as the arm64.intrinsicmatchh2 build tag.
+	IntrinsicMatchH2 bool
 }
 
 func (g Goarm64Features) String() string {
@@ -200,17 +204,22 @@ func (g Goarm64Features) String() string {
 	if g.Crypto {
 		arm64Str += ",crypto"
 	}
+	if g.IntrinsicMatchH2 {
+		arm64Str += ",intrinsicmatchh2"
+	}
 	return arm64Str
 }
 
 func ParseGoarm64(v string) (g Goarm64Features, e error) {
 	const (
-		lseOpt    = ",lse"
-		cryptoOpt = ",crypto"
+		lseOpt           = ",lse"
+		cryptoOpt        = ",crypto"
+		intrinsicMatchH2 = ",intrinsicmatchh2"
 	)
 
 	g.LSE = false
 	g.Crypto = false
+	g.IntrinsicMatchH2 = false
 	// We allow any combination of suffixes, in any order
 	for {
 		if strings.HasSuffix(v, lseOpt) {
@@ -222,6 +231,12 @@ func ParseGoarm64(v string) (g Goarm64Features, e error) {
 		if strings.HasSuffix(v, cryptoOpt) {
 			g.Crypto = true
 			v = v[:len(v)-len(cryptoOpt)]
+			continue
+		}
+
+		if strings.HasSuffix(v, intrinsicMatchH2) {
+			g.IntrinsicMatchH2 = true
+			v = v[:len(v)-len(intrinsicMatchH2)]
 			continue
 		}
 
@@ -237,8 +252,8 @@ func ParseGoarm64(v string) (g Goarm64Features, e error) {
 		// LSE extension is mandatory starting from 8.1
 		g.LSE = true
 	default:
-		e = fmt.Errorf("invalid GOARM64: must start with v8.{0-9} or v9.{0-5} and may optionally end in %q and/or %q",
-			lseOpt, cryptoOpt)
+		e = fmt.Errorf("invalid GOARM64: must start with v8.{0-9} or v9.{0-5} and may optionally end in %q, %q and/or %q",
+			lseOpt, cryptoOpt, intrinsicMatchH2)
 		g.Version = DefaultGOARM64
 	}
 
@@ -434,6 +449,9 @@ func gogoarchTags() []string {
 			for i := 0; i <= minor+5 && i <= 9; i++ {
 				list = append(list, fmt.Sprintf("%s.v%d.%d", GOARCH, 8, i))
 			}
+		}
+		if GOARM64.IntrinsicMatchH2 {
+			list = append(list, GOARCH+".intrinsicmatchh2")
 		}
 		return list
 	case "mips", "mipsle":
