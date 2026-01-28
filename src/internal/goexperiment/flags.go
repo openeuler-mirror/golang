@@ -131,4 +131,7 @@ type Flags struct {
 
 	// StepOpt enables optimization for func step in package runtime
 	StepOpt bool
+
+	// WideTrie uses larger children group in sync.hashtriemap
+	WideTrie bool
 }
