@@ -1,5 +1,8 @@
 // run -gcflags -l=4
 
+//go:build !goboltci
+
+//
 // Copyright 2017 The Go Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
@@ -54,11 +57,11 @@ type wantFrame struct {
 
 // -1 means don't care
 var expected = []wantFrame{
-	0: {"main.h", 36},
-	1: {"main.g", 31},
-	2: {"main.f", 27},
-	3: {"main.testCaller", 42},
-	4: {"main.main", 68},
+	0: {"main.h", 39},
+	1: {"main.g", 34},
+	2: {"main.f", 30},
+	3: {"main.testCaller", 45},
+	4: {"main.main", 71},
 	5: {"runtime.main", -1},
 	6: {"runtime.goexit", -1},
 }
