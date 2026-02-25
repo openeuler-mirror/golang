@@ -1,0 +1,205 @@
+// Copyright 2026 The Go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+#include "textflag.h"
+
+// castagnoliUpdateBlocks updates the non-inverted crc with the data in p,
+// whose length must be a multiple of 1024. It is used when
+// GOEXPERIMENT=crc32copt is set.
+//
+// Each 1024-byte block is processed as six independent CRC32C streams so
+// that the CRC32CX instructions of different streams can overlap, and the
+// partial CRCs are then combined with carry-less multiplication (PMULL).
+// Stream 0 covers 8+168 bytes, streams 1-4 cover 168 bytes each and
+// stream 5 covers 176 bytes.
+
+// func castagnoliUpdateBlocks(crc uint32, p []byte) uint32
+TEXT ·castagnoliUpdateBlocks(SB),NOSPLIT,$0-36
+	MOVWU	crc+0(FP), R9  // CRC value
+	MOVD	p+8(FP), R13  // data pointer
+	MOVD	p_len+16(FP), R11  // len(p)
+
+	CMP	$1024, R11
+	BLT	done
+
+	MOVD $0xa741c1bf, R1
+	MOVD $0xe417f38a, R2
+	MOVD $0xdd7e3b0c, R3
+	MOVD $0x8f158014, R4
+	MOVD $0xdaece73e, R5
+
+	// Move the folding constants to vector registers.
+	FMOVD R1, F5
+	FMOVD R2, F6
+	FMOVD R3, F7
+	FMOVD R4, F8
+	FMOVD R5, F9
+
+large_loop:
+	MOVD $0, R1
+	MOVD $0, R2
+	MOVD $0, R3
+	MOVD $0, R4
+	MOVD $0, R5
+	MOVD.P  8(R13), R6
+	CRC32CX R6, R9
+
+	ADD $168, R13, R7
+	ADD $336, R13, R8
+	ADD $504, R13, R10
+	ADD $672, R13, R12
+	ADD $840, R13, R14
+
+	// Load the first 16 bytes of each stream.
+	LDP.P 16(R13), (R15, R16)
+	LDP.P 16(R7),  (R17, R19)
+	LDP.P 16(R8),  (R20, R21)
+	LDP.P 16(R10), (R22, R23)
+	LDP.P 16(R12), (R24, R25)
+	LDP.P 16(R14), (R26, R27)
+
+	// Main loop, 4 iterations.
+	MOVD $4, R0
+
+loop_4x:
+	CRC32CX R15, R9
+	CRC32CX R17, R1
+	CRC32CX R20, R2
+	CRC32CX R22, R3
+	CRC32CX R24, R4
+	CRC32CX R26, R5
+
+	LDP.P 16(R13), (R15, R22)
+	LDP.P 16(R7),  (R17, R24)
+	LDP.P 16(R8),  (R20, R26)
+
+	CRC32CX R16, R9
+	CRC32CX R19, R1
+	CRC32CX R21, R2
+	CRC32CX R23, R3
+	CRC32CX R25, R4
+	CRC32CX R27, R5
+
+	LDP.P 16(R10), (R16, R23)
+	LDP.P 16(R12), (R19, R25)
+	LDP.P 16(R14), (R21, R27)
+
+	CRC32CX R15, R9
+	CRC32CX R17, R1
+	CRC32CX R20, R2
+	CRC32CX R16, R3
+	CRC32CX R19, R4
+	CRC32CX R21, R5
+
+	LDP.P 16(R13), (R15, R16)
+	LDP.P 16(R7),  (R17, R19)
+	LDP.P 16(R8),  (R20, R21)
+
+	CRC32CX R22, R9
+	CRC32CX R24, R1
+	CRC32CX R26, R2
+	CRC32CX R23, R3
+	CRC32CX R25, R4
+	CRC32CX R27, R5
+
+	LDP.P 16(R10), (R22, R23)
+	LDP.P 16(R12), (R24, R25)
+	LDP.P 16(R14), (R26, R27)
+
+	SUB $1, R0
+	CBNZ R0, loop_4x
+
+	CRC32CX R15, R9
+	CRC32CX R17, R1
+	CRC32CX R20, R2
+	CRC32CX R22, R3
+	CRC32CX R24, R4
+	CRC32CX R26, R5
+
+	LDP.P 16(R13), (R15, R22)
+	LDP.P 16(R7),  (R17, R24)
+	LDP.P 16(R8),  (R20, R26)
+
+	CRC32CX R16, R9
+	CRC32CX R19, R1
+	CRC32CX R21, R2
+	CRC32CX R23, R3
+	CRC32CX R25, R4
+	CRC32CX R27, R5
+
+	LDP.P 16(R10), (R16, R23)
+	LDP.P 16(R12), (R19, R25)
+	LDP.P 16(R14), (R21, R27)
+
+	CRC32CX R15, R9
+	CRC32CX R17, R1
+	CRC32CX R20, R2
+	CRC32CX R16, R3
+	CRC32CX R19, R4
+	CRC32CX R21, R5
+
+	MOVD.P 8(R13), R15
+	MOVD.P 8(R7),  R17
+	MOVD.P 8(R8),  R20
+
+	CRC32CX R22, R9
+	CRC32CX R24, R1
+	CRC32CX R26, R2
+	CRC32CX R23, R3
+	CRC32CX R25, R4
+	CRC32CX R27, R5
+
+	MOVD.P 8(R10), R22
+	MOVD.P 8(R12), R24
+	MOVD.P 8(R14), R26
+
+	CRC32CX R15, R9
+	CRC32CX R17, R1
+	CRC32CX R20, R2
+	CRC32CX R22, R3
+	CRC32CX R24, R4
+	CRC32CX R26, R5
+
+	MOVD.P  8(R14), R26
+	CRC32CX R26, R5
+
+	MOVD    R14, R13
+
+	FMOVD R9, F0
+	FMOVD R1, F1
+	FMOVD R2, F2
+	FMOVD R3, F3
+	FMOVD R4, F4
+
+	VPMULL V0.D1, V5.D1, V0.Q1
+	VPMULL V1.D1, V6.D1, V1.Q1
+	VPMULL V2.D1, V7.D1, V2.Q1
+	VPMULL V3.D1, V8.D1, V3.Q1
+	VPMULL V4.D1, V9.D1, V4.Q1
+
+	FMOVD F0, R9
+	FMOVD F1, R1
+	FMOVD F2, R2
+	FMOVD F3, R3
+	FMOVD F4, R4
+
+	CRC32CX R9, ZR, R9
+	CRC32CX R1, ZR, R1
+	CRC32CX R2, ZR, R2
+	CRC32CX R3, ZR, R3
+	CRC32CX R4, ZR, R4
+
+	EORW R1, R9, R9
+	EORW R3, R2, R2
+	EORW R5, R4, R4
+	EORW R4, R2, R2
+	EORW R2, R9, R9
+
+	SUB $1024, R11
+	CMP $1024, R11
+	BGE large_loop
+
+done:
+	MOVWU	R9, ret+32(FP)
+	RET

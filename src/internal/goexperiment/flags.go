@@ -140,4 +140,8 @@ type Flags struct {
 
 	// Enable atomic
 	AtomicVar bool
+
+	// Crc32cOpt enables the six-stream arm64 CRC32C implementation for
+	// inputs of 1024 bytes or more.
+	Crc32cOpt bool
 }
