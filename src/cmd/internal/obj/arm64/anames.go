@@ -357,6 +357,7 @@ var Anames = []string{
 	"REVW",
 	"ROR",
 	"RORW",
+	"RPRFM",
 	"SBC",
 	"SBCS",
 	"SBCSW",
