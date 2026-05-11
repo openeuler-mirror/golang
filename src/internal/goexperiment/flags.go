@@ -128,4 +128,7 @@ type Flags struct {
 
 	// RuntimeSecret enables the runtime/secret package.
 	RuntimeSecret bool
+
+	// StepOpt enables optimization for func step in package runtime
+	StepOpt bool
 }
