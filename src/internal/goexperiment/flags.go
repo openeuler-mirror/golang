@@ -144,4 +144,7 @@ type Flags struct {
 	// Crc32cOpt enables the six-stream arm64 CRC32C implementation for
 	// inputs of 1024 bytes or more.
 	Crc32cOpt bool
+
+	// RevertCopyHashKeys enables the "revert" hash map implementation.
+	RevertCopyHashKeys bool
 }
