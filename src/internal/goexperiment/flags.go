@@ -158,4 +158,7 @@ type Flags struct {
 
 	// set tinysize to 32
 	TinySize bool
+
+	// Kunpeng malloc prefetch optimization.
+	PrefetchMalloc bool
 }
