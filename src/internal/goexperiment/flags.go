@@ -150,4 +150,9 @@ type Flags struct {
 
 	// Clear the span if necessary
 	ClearSpan bool
+
+	// ReflectRWLock enables a read-lock fast path in reflect.initFuncTypes
+	// for the function-type cache, reducing lock contention on concurrent
+	// reflect.FuncOf calls when the cache is hot.
+	ReflectRWLock bool
 }
