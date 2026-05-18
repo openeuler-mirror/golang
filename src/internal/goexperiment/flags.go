@@ -161,4 +161,7 @@ type Flags struct {
 
 	// Kunpeng malloc prefetch optimization.
 	PrefetchMalloc bool
+
+	// PageShift14 enables 16 KiB runtime pages on arm64. Off by default.
+	PageShift14 bool
 }

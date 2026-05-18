@@ -64,11 +64,21 @@ const doubleCheckGreenTea = false
 // the span for queuing. This avoids the need to look at the mspan when
 // scanning.
 type spanInlineMarkBits struct {
-	scans [63]uint8         // scanned bits.
-	owned spanScanOwnership // see the comment on spanScanOwnership.
-	marks [63]uint8         // mark bits.
+	scans [spanInlineMarkBitsLen]uint8 // scanned bits.
+	owned spanScanOwnership            // see the comment on spanScanOwnership.
+	marks [spanInlineMarkBitsLen]uint8 // mark bits.
 	class spanClass
 }
+
+// spanInlineMarkBitsLen is the length of the scans and marks bitmaps in
+// spanInlineMarkBits.
+//
+// A span with inline mark bits is exactly one page and holds objects of
+// at least 16 bytes, so one bit per 16 bytes of the page is enough for
+// each bitmap. The last byte of each bitmap is given up for owned and
+// class respectively. With GOEXPERIMENT=pageshift14, the init function in
+// mgcmark_greenteagc_pageshift14.go checks these assumptions.
+const spanInlineMarkBitsLen = gc.PageSize/16/8 - 1
 
 // spanScanOwnership indicates whether some thread has acquired
 // the span for scanning, and whether there has been one or more
@@ -135,7 +145,7 @@ func (imb *spanInlineMarkBits) init(class spanClass, needzero bool) {
 		// Use memclrNoHeapPointers to avoid having the compiler make a worse
 		// decision. We know that imb is both aligned and a nice power-of-two
 		// size that works well for wider SIMD instructions. The compiler likely
-		// has no idea that imb is aligned to 128 bytes.
+		// has no idea that imb is aligned to its size.
 		memclrNoHeapPointers(unsafe.Pointer(imb), unsafe.Sizeof(spanInlineMarkBits{}))
 	}
 	imb.class = class

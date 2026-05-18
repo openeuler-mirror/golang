@@ -22,6 +22,7 @@ import (
 )
 
 var stdout = flag.Bool("stdout", false, "write sizeclasses source to stdout instead of sizeclasses.go")
+var pageShiftFlag = flag.Int("pageshift", defaultPageShift, "runtime page shift to generate size classes for (14 for GOEXPERIMENT=pageshift14)")
 
 func makeSizeToSizeClass(classes []class) []uint8 {
 	sc := uint8(0)
@@ -38,6 +39,12 @@ func makeSizeToSizeClass(classes []class) []uint8 {
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("mkmalloc: ")
+	flag.Parse()
+
+	if _, ok := numSizeClasses[*pageShiftFlag]; !ok {
+		log.Fatalf("unsupported -pageshift=%d", *pageShiftFlag)
+	}
+	setPageShift(*pageShiftFlag)
 
 	classes := makeClasses()
 	sizeToSizeClass := makeSizeToSizeClass(classes)
@@ -49,8 +56,20 @@ func main() {
 		return
 	}
 
-	sizeclasesesfile := "../../internal/runtime/gc/sizeclasses.go"
-	if err := os.WriteFile(sizeclasesesfile, mustFormat(generateSizeClasses(classes)), 0666); err != nil {
+	if pageShift != defaultPageShift {
+		// The size-specialized mallocs are generated with the default page
+		// shift only. See checkSharedMallocs. Check them before writing the
+		// size class table, so that a failed check leaves it unchanged.
+		if err := checkSharedMallocs(classes, sizeToSizeClass); err != nil {
+			log.Fatal(err)
+		}
+		if err := os.WriteFile(sizeClassesFile(), mustFormat(generateSizeClasses(classes)), 0666); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+
+	if err := os.WriteFile(sizeClassesFile(), mustFormat(generateSizeClasses(classes)), 0666); err != nil {
 		log.Fatal(err)
 	}
 
@@ -63,6 +82,46 @@ func main() {
 	if err := os.WriteFile(tablefile, mustFormat(generateTable(sizeToSizeClass)), 0666); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// sizeClassesFile returns the path of the size class table for the current
+// page shift. The tables for non-default page shifts are selected by the
+// goexperiment.pageshiftN build tag.
+func sizeClassesFile() string {
+	if pageShift == defaultPageShift {
+		return "../../internal/runtime/gc/sizeclasses.go"
+	}
+	return fmt.Sprintf("../../internal/runtime/gc/sizeclasses_%d.go", pageShift)
+}
+
+// checkSharedMallocs checks that malloc_generated.go and
+// malloc_tables_generated.go, which are generated with the default page
+// shift, are also what classes would produce.
+//
+// Every page size has to share these files. The compiler selects the
+// size-specialized malloc functions by name using its own copy of the size
+// classes, which is fixed when the toolchain is built, so the functions
+// cannot be swapped out by a build tag. Sharing them is correct as long as
+// the size classes they cover, those up to smallScanNoHeaderMax, are the
+// same for every page size, and the generated code does not depend on the
+// page size.
+func checkSharedMallocs(classes []class, sizeToSizeClass []uint8) error {
+	for _, f := range []struct {
+		name string
+		gen  []byte
+	}{
+		{"../malloc_generated.go", mustFormat(inline(specializedMallocConfig(classes, sizeToSizeClass)))},
+		{"../malloc_tables_generated.go", mustFormat(generateTable(sizeToSizeClass))},
+	} {
+		want, err := os.ReadFile(f.name)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(want, f.gen) {
+			return fmt.Errorf("%s is shared by all page sizes, but -pageshift=%d would generate it differently", f.name, pageShift)
+		}
+	}
+	return nil
 }
 
 // withLineNumbers returns b with line numbers added to help debugging.

@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build !amd64
+//go:build !amd64 || goexperiment.pageshift14
 
 package scan
 
@@ -15,6 +15,8 @@ func HasFastScanSpanPacked() bool {
 	// N.B. ScanSpanPackedGeneric isn't actually fast enough to serve as a general-purpose implementation.
 	// The runtime's alternative of jumping between each object is still substantially better, even at
 	// relatively high object densities.
+	//
+	// The amd64 AVX512 kernel assumes an 8 KiB page with 1024 pointer-sized words.
 	return false
 }
 

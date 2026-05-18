@@ -224,3 +224,26 @@ func TestIsFIPSVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestPageShift14Platforms(t *testing.T) {
+	for _, tc := range []struct {
+		goos, goarch string
+		on           bool
+	}{
+		{"linux", "arm64", true},
+		{"darwin", "arm64", true},
+		{"android", "arm64", true},
+		{"windows", "arm64", false},
+		{"ios", "arm64", false},
+		{"linux", "amd64", false},
+		{"linux", "386", false},
+	} {
+		flags, err := ParseGOEXPERIMENT(tc.goos, tc.goarch, "pageshift14")
+		if err != nil {
+			t.Fatalf("ParseGOEXPERIMENT(%s, %s, pageshift14): %v", tc.goos, tc.goarch, err)
+		}
+		if flags.PageShift14 != tc.on {
+			t.Errorf("ParseGOEXPERIMENT(%s, %s, pageshift14).PageShift14 = %v, want %v", tc.goos, tc.goarch, flags.PageShift14, tc.on)
+		}
+	}
+}

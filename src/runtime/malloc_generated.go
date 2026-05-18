@@ -4379,7 +4379,7 @@ func mallocgcTinySize1(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -4535,7 +4535,7 @@ func mallocgcTinySize2(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -4691,7 +4691,7 @@ func mallocgcTinySize3(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -4847,7 +4847,7 @@ func mallocgcTinySize4(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -5003,7 +5003,7 @@ func mallocgcTinySize5(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -5159,7 +5159,7 @@ func mallocgcTinySize6(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -5315,7 +5315,7 @@ func mallocgcTinySize7(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -5471,7 +5471,7 @@ func mallocgcTinySize8(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -5627,7 +5627,7 @@ func mallocgcTinySize9(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -5783,7 +5783,7 @@ func mallocgcTinySize10(size uintptr, typ *_type, needzero bool) unsafe.Pointer 
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -5939,7 +5939,7 @@ func mallocgcTinySize11(size uintptr, typ *_type, needzero bool) unsafe.Pointer 
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -6095,7 +6095,7 @@ func mallocgcTinySize12(size uintptr, typ *_type, needzero bool) unsafe.Pointer 
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -6251,7 +6251,7 @@ func mallocgcTinySize13(size uintptr, typ *_type, needzero bool) unsafe.Pointer 
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -6407,7 +6407,7 @@ func mallocgcTinySize14(size uintptr, typ *_type, needzero bool) unsafe.Pointer 
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)
@@ -6563,7 +6563,7 @@ func mallocgcTinySize15(size uintptr, typ *_type, needzero bool) unsafe.Pointer 
 	checkGCTrigger := false
 	span := c.alloc[tinySpanClass]
 
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) /
 		16,
 	)

@@ -64,6 +64,11 @@ const (
 	logPallocChunkPages = 9*(1-goarch.IsWasm) + 6*goarch.IsWasm
 	logPallocChunkBytes = logPallocChunkPages + gc.PageShift
 
+	// A chunk must fit in a heap arena; heap base randomization in
+	// mallocinit relies on it. GOEXPERIMENT=pageshift14 doubles
+	// pallocChunkBytes, which exceeds the 4 MiB arenas on Windows and iOS.
+	_ uintptr = heapArenaBytes - pallocChunkBytes
+
 	// The number of radix bits for each level.
 	//
 	// The value of 3 is chosen such that the block of summaries we need to scan at
