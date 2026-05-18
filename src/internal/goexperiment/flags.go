@@ -137,4 +137,7 @@ type Flags struct {
 
 	// MemmoveOpt enables fast memmove
 	MemmoveOpt bool
+
+	// Enable atomic
+	AtomicVar bool
 }
