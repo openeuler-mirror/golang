@@ -190,6 +190,7 @@ type Goarm64Features struct {
 	// * FEAT_SHA1, which includes the SHA1* instructions.
 	// * FEAT_SHA256, which includes the SHA256* instructions.
 	Crypto bool
+	Rcpc   bool
 	// IntrinsicMatchH2 makes internal/runtime/maps use the exact arm64
 	// ctrlGroupMatchH2, which reports no false positive matches. It is
 	// exposed to Go code as the arm64.intrinsicmatchh2 build tag.
@@ -204,6 +205,9 @@ func (g Goarm64Features) String() string {
 	if g.Crypto {
 		arm64Str += ",crypto"
 	}
+	if g.Rcpc {
+		arm64Str += ",rcpc"
+	}
 	if g.IntrinsicMatchH2 {
 		arm64Str += ",intrinsicmatchh2"
 	}
@@ -214,11 +218,13 @@ func ParseGoarm64(v string) (g Goarm64Features, e error) {
 	const (
 		lseOpt           = ",lse"
 		cryptoOpt        = ",crypto"
+		rcpcOpt          = ",rcpc"
 		intrinsicMatchH2 = ",intrinsicmatchh2"
 	)
 
 	g.LSE = false
 	g.Crypto = false
+	g.Rcpc = false
 	g.IntrinsicMatchH2 = false
 	// We allow any combination of suffixes, in any order
 	for {
@@ -231,6 +237,12 @@ func ParseGoarm64(v string) (g Goarm64Features, e error) {
 		if strings.HasSuffix(v, cryptoOpt) {
 			g.Crypto = true
 			v = v[:len(v)-len(cryptoOpt)]
+			continue
+		}
+
+		if strings.HasSuffix(v, rcpcOpt) {
+			g.Rcpc = true
+			v = v[:len(v)-len(rcpcOpt)]
 			continue
 		}
 
@@ -252,8 +264,8 @@ func ParseGoarm64(v string) (g Goarm64Features, e error) {
 		// LSE extension is mandatory starting from 8.1
 		g.LSE = true
 	default:
-		e = fmt.Errorf("invalid GOARM64: must start with v8.{0-9} or v9.{0-5} and may optionally end in %q, %q and/or %q",
-			lseOpt, cryptoOpt, intrinsicMatchH2)
+		e = fmt.Errorf("invalid GOARM64: must start with v8.{0-9} or v9.{0-5} and may optionally end in %q, %q, %q and/or %q",
+			lseOpt, cryptoOpt, rcpcOpt, intrinsicMatchH2)
 		g.Version = DefaultGOARM64
 	}
 
