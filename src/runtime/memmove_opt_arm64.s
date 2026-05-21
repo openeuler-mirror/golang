@@ -39,6 +39,8 @@
 #define O_q F22
 #define P_q F23
 
+#define PREFETCH_OFFSET 640
+
 // func memmove(to, from unsafe.Pointer, n uintptr)
 TEXT runtime·memmove<ABIInternal>(SB), NOSPLIT|NOFRAME, $0-24
 #ifndef GOEXPERIMENT_regabiargs
@@ -207,6 +209,21 @@ Lcopy_192_more:
 	FSTPQ (E_q, F_q), (R0)
 	SUBS  $(64+64+32), R2, R2
 	BLS Lloop64_tail
+
+#ifdef GOARM64_RPRFM
+	CMP	$2048, cnt
+	BLS	Lloop64
+	ADD	$PREFETCH_OFFSET, src, R10
+	SUB	$PREFETCH_OFFSET, cnt, R11
+	// RPRFM's range metadata Length is a signed field in Xm[21:0]; a copy
+	// larger than ~2 MiB would set bit 21 and flip Length negative, hinting
+	// a descending access to the hardware prefetcher. Clamp the range to
+	// 2^21-1 bytes. R12 is dead here (reloaded below in Lloop64_tail).
+	MOVD	$0x1FFFFF, R12
+	CMP	R12, R11
+	CSEL	LO, R11, R12, R11	// R11 = min(R11, 0x1FFFFF)
+	RPRFM	(R10), R11, PLDSTRM
+#endif
 
 Lloop64:
 	FSTPQ (A_q, B_q), 32(R3)

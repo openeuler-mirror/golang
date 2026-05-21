@@ -401,6 +401,9 @@ func asmArgs(a *Action, p *load.Package) []any {
 		if err == nil && g.Rcpc {
 			args = append(args, "-D", "GOARM64_RCPC")
 		}
+		if err == nil && g.RPRFM {
+			args = append(args, "-D", "GOARM64_RPRFM")
+		}
 	}
 
 	return args
