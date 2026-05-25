@@ -89,6 +89,8 @@ type DebugFlags struct {
 	ForceInlineLog        int    `help:"print force inline log" concurrent:"ok"`
 	AArch64LdSt           string `help:"allow to merge loads and stores using ldp/stp on AArch64\nOne of: none, off, load, store, all, on" concurrent:"ok"`
 	AArch64LdStLog        int    `help:"print AArch64 LdSt optimization log"`
+	BlockPredict          int    `help:"schedule blocks using predicted branch information" concurrent:"ok"`
+	BlockPredictLog       int    `help:"print information about branch prediction"`
 
 	ConcurrentOk bool // true if only concurrentOk flags seen
 }
