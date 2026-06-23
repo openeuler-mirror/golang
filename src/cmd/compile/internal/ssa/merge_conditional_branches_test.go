@@ -285,3 +285,109 @@ func TestNoCCMPWithPointerAndMemoryLoad(t *testing.T) {
 		}
 	})
 }
+
+// Test that an inner comparison hoisted into a dominator prevents the merge.
+func TestMergeConditionalBranchesWithHoistedInnerControl(t *testing.T) {
+	t.Run("arm64", func(t *testing.T) {
+		base.Flag.CcmpGen = true
+		defer func() { base.Flag.CcmpGen = false }()
+
+		c := testConfigArch(t, "arm64")
+		intType := c.config.Types.Int64
+
+		fun := c.Fun("entry",
+			Bloc("entry",
+				Valu("mem",
+					OpInitMem,
+					types.TypeMem,
+					0, nil,
+				),
+				Valu("a",
+					OpArg,
+					intType,
+					0, c.Temp(intType),
+				),
+				Valu("b",
+					OpArg,
+					intType,
+					1, c.Temp(intType),
+				),
+				Valu("innerCond",
+					OpARM64CMPconst,
+					types.TypeFlags,
+					0, nil,
+					"b",
+				),
+				Goto("outer"),
+			),
+			Bloc("outer",
+				Valu("outerCond",
+					OpARM64CMPconst,
+					types.TypeFlags,
+					0, nil,
+					"a",
+				),
+				ARM64Ne("outerCond", "inner", "ret_false"),
+			),
+			Bloc("inner",
+				ARM64Gt("innerCond", "ret_true", "ret_false"),
+			),
+			Bloc("ret_true",
+				Valu("const1",
+					OpARM64MOVDconst,
+					intType,
+					1, nil,
+				),
+				Valu("true_result",
+					OpMakeResult,
+					types.TypeMem,
+					0, nil,
+					"const1", "mem",
+				),
+				Ret("true_result"),
+			),
+			Bloc("ret_false",
+				Valu("const0",
+					OpARM64MOVDconst,
+					intType,
+					0, nil,
+				),
+				Valu("false_result",
+					OpMakeResult,
+					types.TypeMem,
+					0, nil,
+					"const0", "mem",
+				),
+				Ret("false_result"),
+			),
+		)
+
+		CheckFunc(fun.f)
+		mergeConditionalBranches(fun.f)
+		CheckFunc(fun.f)
+
+		outerBlock := fun.blocks["outer"]
+		innerBlock := fun.blocks["inner"]
+		outerCond := fun.values["outerCond"]
+		innerCond := fun.values["innerCond"]
+
+		if outerCond.Block != outerBlock {
+			t.Fatalf("outer condition is in %s, want %s", outerCond.Block, outerBlock)
+		}
+		if innerCond.Block != fun.blocks["entry"] {
+			t.Fatalf("inner condition is in %s, want %s", innerCond.Block, fun.blocks["entry"])
+		}
+		if outerBlock.Kind != BlockARM64NE || outerBlock.Controls[0] != outerCond {
+			t.Fatalf("outer block was rewritten")
+		}
+		if innerBlock.Kind != BlockARM64GT || innerBlock.Controls[0] != innerCond {
+			t.Fatalf("inner block was rewritten")
+		}
+		if innerCond.Op != OpARM64CMPconst {
+			t.Fatalf("inner condition has op %s, want %s", innerCond.Op, OpARM64CMPconst)
+		}
+		if containsOpARM64CCMP(outerBlock) || containsOpARM64CCMP(innerBlock) {
+			t.Fatalf("conditional comparison was created")
+		}
+	})
+}

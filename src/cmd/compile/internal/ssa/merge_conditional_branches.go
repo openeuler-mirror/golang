@@ -372,7 +372,7 @@ func isIfBlock(b *Block) bool {
 		BlockARM64ULE,
 		BlockARM64UGT,
 		BlockARM64UGE:
-		return isComparisonOperation(b.Controls[0])
+		return b.Controls[0].Block == b && isComparisonOperation(b.Controls[0])
 	case BlockARM64Z,
 		BlockARM64NZ,
 		BlockARM64ZW,
