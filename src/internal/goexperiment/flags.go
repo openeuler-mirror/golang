@@ -164,4 +164,8 @@ type Flags struct {
 
 	// PageShift14 enables 16 KiB runtime pages on arm64. Off by default.
 	PageShift14 bool
+
+	// MemEqualOpt enables the restructured arm64 memequal for small
+	// sizes (CL 798720). arm64 only, off by default.
+	MemEqualOpt bool
 }
