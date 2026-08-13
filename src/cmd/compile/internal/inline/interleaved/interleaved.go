@@ -27,6 +27,14 @@ func DevirtualizeAndInlinePackage(pkg *ir.Package, profile *pgoir.Profile) {
 		}
 	}
 
+	// Seed candidates are package-local and must never leak across compiler
+	// test invocations or alternate pass entry points.
+	var replayCarrierFuncs []*ir.Func
+	if profile != nil && base.Debug.PGODevirtualize > 0 {
+		replayCarrierFuncs = typecheck.Target.Funcs
+	}
+	inline.ResetPGOReplayCarrierState(replayCarrierFuncs)
+
 	if profile != nil && base.Debug.PGODevirtualize > 0 {
 		// TODO(mdempsky): Integrate into DevirtualizeAndInlineFunc below.
 		ir.VisitFuncsBottomUp(typecheck.Target.Funcs, func(list []*ir.Func, recursive bool) {
@@ -48,6 +56,9 @@ func DevirtualizeAndInlinePackage(pkg *ir.Package, profile *pgoir.Profile) {
 
 	// First compute inlinability of all functions in the package.
 	inline.CanInlineFuncs(pkg.Funcs, inlProfile)
+	if inlProfile != nil {
+		inline.FinalizePGOReplayCarriers(pkg.Funcs)
+	}
 
 	inlState := make(map[*ir.Func]*inlClosureState)
 	calleeUseCounts := make(map[*ir.Func]int)
@@ -193,6 +204,7 @@ type inlClosureState struct {
 	useCounts map[*ir.Func]int       // shared among all InlClosureStates
 	parens    []*ir.ParenExpr
 	bigCaller bool
+	budget    inline.CallSiteBudget
 }
 
 // resolve attempts to resolve a call to a potentially inlineable callee
@@ -236,7 +248,7 @@ func (s *inlClosureState) edit(state *devirtualize.State, i int) (*ir.CallExpr, 
 	if count <= 0 {
 		return nil, nil
 	}
-	if inlCall := inline.TryInlineCall(s.fn, call, s.bigCaller, s.profile, count == 1 && callee.ClosureParent != nil); inlCall != nil {
+	if inlCall := inline.TryInlineCall(s.fn, call, s.bigCaller, s.profile, count == 1 && callee.ClosureParent != nil, &s.budget); inlCall != nil {
 		return call, inlCall
 	}
 	return nil, nil

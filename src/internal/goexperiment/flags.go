@@ -180,4 +180,8 @@ type Flags struct {
 	// instruction pairs do not straddle 32B fetch-group boundaries
 	// (Kunpeng fetch-group phase alignment). arm64 only, off by default.
 	FetchGroupAlign bool
+
+	// PGODevirtInline replays PGO devirtualization on local function
+	// bodies decoded for inlining (go.dev/issue/62245). Off by default.
+	PGODevirtInline bool
 }

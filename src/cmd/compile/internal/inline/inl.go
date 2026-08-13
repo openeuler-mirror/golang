@@ -77,6 +77,36 @@ var (
 	// TODO(prattmic): Make this non-global.
 	candHotEdgeMap = make(map[pgoir.CallSiteInfo]struct{})
 
+	// Exact named hot edges selected by the inlining CDF. Unlike
+	// candHotEdgeMap, this map includes the callee, so replay-carrier
+	// provenance cannot be borrowed by a different call target at the same
+	// source offset.
+	candHotNamedEdgeMap = make(map[pgo.NamedCallEdge]struct{})
+
+	// pgoReplaySeedCandidates records successful PGO devirtualizations in
+	// original local function bodies. PGOInlinePrologue promotes only exact
+	// edges selected by the inlining CDF into pgoReplaySeedEdges. Both maps
+	// retain the concrete *ir.Func so replay cannot borrow provenance from a
+	// name-equivalent target.
+	pgoReplaySeedCandidates = make(map[pgo.NamedCallEdge]*ir.Func)
+	pgoReplaySeedEdges      = make(map[pgo.NamedCallEdge]*ir.Func)
+
+	// pgoReplaySourceDirectEdges is frozen before original-body PGO
+	// devirtualization. Carrier propagation walks these records rather than
+	// the rewritten body, so synthesized concrete arms can never become
+	// bridges. pgoReplayCarrierBridgeEdges is materialized once after the
+	// local CanInline pass for matching freshly decoded inline copies.
+	pgoReplaySourceDirectEdges  []pgoReplaySourceDirectEdge
+	pgoReplayCarrierBridgeEdges = make(map[pgo.NamedCallEdge]struct{})
+
+	// pgoReplayCarrierNames is the fixed-point set of inlineable local
+	// functions that either contain a selected seed or reach another carrier
+	// through an exact selected direct edge.
+	pgoReplayCarrierNames = make(map[string]struct{})
+	// pgoReplayCarrierDepths records each carrier's shortest direct-edge
+	// distance from a selected seed caller. Seed callers have depth zero.
+	pgoReplayCarrierDepths = make(map[string]int)
+
 	// Threshold in percentage for hot callsite inlining.
 	inlineHotCallSiteThresholdPercent float64
 
@@ -88,7 +118,149 @@ var (
 
 	// Budget increased due to hotness.
 	inlineHotMaxBudget int32 = 2000
+
+	// Cumulative budget for inlining replay-carrier calls in one final caller.
+	// Keep the ordinary PGO hot-call budget unchanged; this independent cap is
+	// intentionally a power-of-two boundary for the bounded carrier experiment.
+	inlineReplayCarrierMaxBudget int32 = 2048
 )
+
+// pgoReplayCarrierMaxDepth bounds transitive propagation without consulting
+// package or function names. A value of one admits only direct parents of
+// selected seed callers.
+const pgoReplayCarrierMaxDepth = 1
+
+// CallSiteBudget bounds the extra body cost admitted for direct calls that are
+// synthesized by replaying PGO devirtualization in inline copies. The zero
+// value is ready for use and is owned by one final caller's inlining state.
+type CallSiteBudget struct {
+	pgoDevirtualizedCost int32
+}
+
+type pgoReplaySourceDirectEdge struct {
+	caller *ir.Func
+	callee *ir.Func
+	named  pgo.NamedCallEdge
+}
+
+// pgoReplayCarrierEnabled follows GOEXPERIMENT=pgodevirtinline and the
+// ordinary PGO inlining switch. PGOHash remains a per-transformation guard: the original successful devirtualization
+// seeds provenance, and replay devirtualization and recovered inlining each
+// perform their existing full-inline-stack Match before any budget charge.
+func pgoReplayCarrierEnabled() bool {
+	return buildcfg.Experiment.PGODevirtInline && base.Debug.PGOInline != 0
+}
+
+// ResetPGOReplayCarrierState starts carrier discovery for one package. The
+// original-body devirtualization pass calls this before recording seeds and
+// supplies only local package functions.
+func ResetPGOReplayCarrierState(funcs []*ir.Func) {
+	clear(candHotNamedEdgeMap)
+	clear(pgoReplaySeedCandidates)
+	clear(pgoReplaySeedEdges)
+	pgoReplaySourceDirectEdges = pgoReplaySourceDirectEdges[:0]
+	clear(pgoReplayCarrierBridgeEdges)
+	clear(pgoReplayCarrierNames)
+	clear(pgoReplayCarrierDepths)
+
+	if !pgoReplayCarrierEnabled() {
+		return
+	}
+	for _, fn := range funcs {
+		if fn == nil {
+			continue
+		}
+		ir.VisitList(fn.Body, func(n ir.Node) {
+			call, ok := n.(*ir.CallExpr)
+			if !ok {
+				return
+			}
+			callee := pgoReplayDirectCallee(call)
+			if callee == nil {
+				return
+			}
+			// Freeze only calls that the actual inliner can resolve. This
+			// excludes go/defer, NoInline, intrinsics, method calls awaiting
+			// static devirtualization, and cross-frame closures, preventing an
+			// unusable edge from creating an orphan carrier cone.
+			if mightInline, _ := inlineCallCheck(fn, call); !mightInline || inlCallee(fn, call.Fun, nil, true) != callee {
+				return
+			}
+			pgoReplaySourceDirectEdges = append(pgoReplaySourceDirectEdges, pgoReplaySourceDirectEdge{
+				caller: fn,
+				callee: callee,
+				named:  pgoReplayNamedEdge(fn, call, callee),
+			})
+		})
+	}
+}
+
+// pgoReplayNamedEdge returns the exact profile key for a call and callee.
+// NodeLineOffset intentionally preserves negative offsets.
+func pgoReplayNamedEdge(caller *ir.Func, call ir.Node, callee *ir.Func) pgo.NamedCallEdge {
+	return pgo.NamedCallEdge{
+		CallerName:     ir.LinkFuncName(caller),
+		CalleeName:     ir.LinkFuncName(callee),
+		CallSiteOffset: pgoir.NodeLineOffset(call, caller),
+	}
+}
+
+// RecordPGOReplaySeedCandidate records an exact successful devirtualization
+// in an original local body. Selection by the inlining CDF happens later,
+// after PGOInlinePrologue has constructed its hot-edge set.
+func RecordPGOReplaySeedCandidate(caller *ir.Func, call ir.Node, callee *ir.Func) {
+	if !pgoReplayCarrierEnabled() || caller == nil || call == nil || callee == nil {
+		return
+	}
+	pgoReplaySeedCandidates[pgoReplayNamedEdge(caller, call, callee)] = callee
+}
+
+// IsPGOReplaySeedEdge reports whether the exact indirect edge was both
+// successfully devirtualized in the original body and selected by the
+// inlining CDF. It is used only to mark the concrete arm created by replay.
+func IsPGOReplaySeedEdge(caller *ir.Func, call ir.Node, callee *ir.Func) bool {
+	if !pgoReplayCarrierEnabled() || caller == nil || call == nil || callee == nil {
+		return false
+	}
+	recorded := pgoReplaySeedEdges[pgoReplayNamedEdge(caller, call, callee)]
+	return recorded == callee
+}
+
+// pgoReplayDirectCallee returns the named target represented in the PGO IR
+// graph for a direct function or method call.
+func pgoReplayDirectCallee(call *ir.CallExpr) *ir.Func {
+	switch call.Op() {
+	case ir.OCALLFUNC:
+		return pgoir.DirectCallee(call.Fun)
+	case ir.OCALLMETH:
+		name := ir.MethodExprName(call.Fun)
+		if name != nil {
+			return name.Func
+		}
+	}
+	return nil
+}
+
+// IsPGOReplayCarrierBridge reports whether call is an exact selected direct
+// edge to a replay carrier. Callers pass the original function and source
+// position while decoding an inline copy.
+func IsPGOReplayCarrierBridge(caller *ir.Func, call *ir.CallExpr) bool {
+	if !pgoReplayCarrierEnabled() || caller == nil || call == nil {
+		return false
+	}
+	if _, ok := pgoReplayCarrierNames[ir.LinkFuncName(caller)]; !ok {
+		return false
+	}
+	callee := pgoReplayDirectCallee(call)
+	if callee == nil {
+		return false
+	}
+	if _, ok := pgoReplayCarrierNames[ir.LinkFuncName(callee)]; !ok {
+		return false
+	}
+	_, ok := pgoReplayCarrierBridgeEdges[pgoReplayNamedEdge(caller, call, callee)]
+	return ok
+}
 
 func IsPgoHotFunc(fn *ir.Func, profile *pgoir.Profile) bool {
 	if profile == nil {
@@ -104,6 +276,16 @@ func IsPgoHotFunc(fn *ir.Func, profile *pgoir.Profile) bool {
 func HasPgoHotInline(fn *ir.Func) bool {
 	_, has := hasHotCall[fn]
 	return has
+}
+
+// IsPgoHotCallSite reports whether n in fn is among the profile edges selected
+// by the PGO inlining CDF. Callers must pass the original profile function and
+// its original call position, not an outer function containing an inline copy.
+func IsPgoHotCallSite(fn *ir.Func, n ir.Node) bool {
+	lineOffset := pgoir.NodeLineOffset(n, fn)
+	csi := pgoir.CallSiteInfo{LineOffset: lineOffset, Caller: fn}
+	_, hot := candHotEdgeMap[csi]
+	return hot
 }
 
 // PGOInlinePrologue records the hot callsites from ir-graph.
@@ -125,7 +307,16 @@ func PGOInlinePrologue(p *pgoir.Profile) {
 		inlineHotMaxBudget = int32(x)
 	}
 
+	replayCarrier := pgoReplayCarrierEnabled()
 	for _, n := range hotCallsites {
+		// Keep the complete named edge for replay-carrier attribution. The
+		// existing callsite map intentionally drops the callee and remains
+		// unchanged for ordinary PGO inlining decisions. The named edges
+		// are only used with GOEXPERIMENT=pgodevirtinline.
+		if replayCarrier {
+			candHotNamedEdgeMap[n] = struct{}{}
+		}
+
 		// mark inlineable callees from hot edges
 		if callee := p.WeightedCG.IRNodes[n.CalleeName]; callee != nil {
 			candHotCalleeMap[callee] = struct{}{}
@@ -225,6 +416,102 @@ func isForceInlineFunc(fn *ir.Func) bool {
 	return ok
 }
 
+// FinalizePGOReplayCarriers computes the transitive local carrier set after
+// the package's top-level CanInline pass and before any InlineCall. It is
+// deliberately separate from CanInlineFuncs, which is re-entered for late
+// generic bodies. The set grows monotonically and is bounded by len(funcs),
+// so recursive call graphs terminate naturally. Missing or ambiguous metadata
+// simply prevents an edge from participating. Carrier callers and bridges are
+// local, but a successfully devirtualized seed may name an imported concrete
+// target whose inline body was loaded from export data.
+func FinalizePGOReplayCarriers(funcs []*ir.Func) {
+	clear(pgoReplaySeedEdges)
+	clear(pgoReplayCarrierNames)
+	clear(pgoReplayCarrierDepths)
+	clear(pgoReplayCarrierBridgeEdges)
+	if !pgoReplayCarrierEnabled() {
+		return
+	}
+
+	localInlineable := make(map[string]*ir.Func)
+	for _, fn := range funcs {
+		if fn == nil || fn.Inl == nil {
+			continue
+		}
+		localInlineable[ir.LinkFuncName(fn)] = fn
+	}
+
+	// A seed is exact in all three dimensions: original caller, signed
+	// offset, and the concrete callee selected by successful devirtualization.
+	for edge, concreteCallee := range pgoReplaySeedCandidates {
+		if _, ok := candHotNamedEdgeMap[edge]; !ok {
+			continue
+		}
+		if _, ok := localInlineable[edge.CallerName]; !ok {
+			continue
+		}
+		// The concrete target is the exact *ir.Func returned by the successful
+		// devirtualization that recorded this edge. It need not be local: common
+		// interface targets such as bytes.(*Buffer).Write are imported and carry
+		// their inline body in export data. Keep the caller local, and require the
+		// recorded target's identity metadata and inline body to remain exact.
+		if concreteCallee == nil || concreteCallee.Inl == nil || ir.LinkFuncName(concreteCallee) != edge.CalleeName {
+			continue
+		}
+		// Cheap concrete targets already inline under the ordinary budget,
+		// including their existing SIMD credit, and
+		// do not need replay hotness. Excluding them prevents a cheap devirt
+		// site from seeding an unrelated transitive growth cone. Targets above
+		// the hot budget can never be recovered and are excluded as well.
+		ordinarySeedMax := inlineMaxBudget * simdCreditMultiplier(concreteCallee)
+		if concreteCallee.Inl.Cost <= ordinarySeedMax || concreteCallee.Inl.Cost > inlineHotMaxBudget {
+			continue
+		}
+		pgoReplaySeedEdges[edge] = concreteCallee
+		pgoReplayCarrierNames[edge.CallerName] = struct{}{}
+		pgoReplayCarrierDepths[edge.CallerName] = 0
+	}
+
+	for changed := true; changed; {
+		changed = false
+		for _, edge := range pgoReplaySourceDirectEdges {
+			if edge.caller == nil || edge.callee == nil {
+				continue
+			}
+			callerName := edge.named.CallerName
+			if localInlineable[callerName] != edge.caller {
+				continue
+			}
+			calleeDepth, ok := pgoReplayCarrierDepths[edge.named.CalleeName]
+			if !ok || calleeDepth >= pgoReplayCarrierMaxDepth {
+				continue
+			}
+			callerDepth := calleeDepth + 1
+			if oldDepth, ok := pgoReplayCarrierDepths[callerName]; ok && oldDepth <= callerDepth {
+				continue
+			}
+			if _, hot := candHotNamedEdgeMap[edge.named]; !hot {
+				continue
+			}
+			pgoReplayCarrierNames[callerName] = struct{}{}
+			pgoReplayCarrierDepths[callerName] = callerDepth
+			changed = true
+		}
+	}
+
+	for _, edge := range pgoReplaySourceDirectEdges {
+		if _, ok := pgoReplayCarrierNames[edge.named.CallerName]; !ok {
+			continue
+		}
+		if _, ok := pgoReplayCarrierNames[edge.named.CalleeName]; !ok {
+			continue
+		}
+		if _, hot := candHotNamedEdgeMap[edge.named]; hot {
+			pgoReplayCarrierBridgeEdges[edge.named] = struct{}{}
+		}
+	}
+}
+
 // CanInlineFuncs computes whether a batch of functions are inlinable.
 func CanInlineFuncs(funcs []*ir.Func, profile *pgoir.Profile) {
 	if profile != nil {
@@ -243,6 +530,7 @@ func CanInlineFuncs(funcs []*ir.Func, profile *pgoir.Profile) {
 			}
 		}
 	})
+
 }
 
 func simdCreditMultiplier(fn *ir.Func) int32 {
@@ -692,7 +980,7 @@ opSwitch:
 			// Check whether we'd actually inline this call. Set
 			// log == false since we aren't actually doing inlining
 			// yet.
-			if ok, _, _ := canInlineCallExpr(v.curFunc, n, callee, v.isBigFunc, false, false); ok {
+			if ok, _, _, _ := canInlineCallExpr(v.curFunc, n, callee, v.isBigFunc, false, false); ok {
 				// mkinlcall would inline this call [1], so use
 				// the cost of the inline body as the cost of
 				// the call, as that is what will actually
@@ -969,7 +1257,7 @@ func InlineCallTarget(callerfn *ir.Func, call *ir.CallExpr, profile *pgoir.Profi
 
 // TryInlineCall returns an inlined call expression for call, or nil
 // if inlining is not possible.
-func TryInlineCall(callerfn *ir.Func, call *ir.CallExpr, bigCaller bool, profile *pgoir.Profile, closureCalledOnce bool) *ir.InlinedCallExpr {
+func TryInlineCall(callerfn *ir.Func, call *ir.CallExpr, bigCaller bool, profile *pgoir.Profile, closureCalledOnce bool, budget *CallSiteBudget) *ir.InlinedCallExpr {
 	mightInline, isIntrinsic := inlineCallCheck(callerfn, call)
 
 	// Preserve old logging behavior
@@ -981,7 +1269,7 @@ func TryInlineCall(callerfn *ir.Func, call *ir.CallExpr, bigCaller bool, profile
 	}
 
 	if fn := inlCallee(callerfn, call.Fun, profile, false); fn != nil && typecheck.HaveInlineBody(fn) {
-		return mkinlcall(callerfn, call, fn, bigCaller, closureCalledOnce)
+		return mkinlcall(callerfn, call, fn, bigCaller, closureCalledOnce, profile, budget)
 	}
 	return nil
 }
@@ -1029,7 +1317,7 @@ var SSADumpInline = func(*ir.Func) {}
 
 // InlineCall allows the inliner implementation to be overridden.
 // If it returns nil, the function will not be inlined.
-var InlineCall = func(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlIndex int) *ir.InlinedCallExpr {
+var InlineCall = func(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlIndex int, profile *pgoir.Profile) *ir.InlinedCallExpr {
 	base.Fatalf("inline.InlineCall not overridden")
 	panic("unreachable")
 }
@@ -1041,7 +1329,8 @@ var InlineCall = func(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlInde
 //   - the "max cost" limit used to make the decision (which may differ depending on func size)
 //   - the score assigned to this specific callsite
 //   - whether the inlined function is "hot" according to PGO.
-func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCalledOnce bool, forceInl bool) (bool, int32, int32, bool) {
+//   - whether the hotness was recovered from replay-carrier provenance.
+func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCalledOnce bool, forceInl bool) (bool, int32, int32, bool, bool) {
 	maxCost := int32(inlineMaxBudget)
 
 	if bigCaller {
@@ -1092,7 +1381,12 @@ func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCal
 
 	if metric <= maxCost {
 		// Simple case. Function is already cheap enough.
-		return true, 0, metric, hot
+		return true, 0, metric, hot, false
+	}
+	recovered := false
+	if !hot {
+		hot = pgoReplayCarrierHot(n, caller)
+		recovered = hot
 	}
 
 	// We'll also allow inlining of hot functions below inlineHotMaxBudget,
@@ -1100,7 +1394,7 @@ func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCal
 
 	if !hot {
 		// Cold
-		return false, maxCost, metric, false
+		return false, maxCost, metric, false, false
 	}
 
 	if base.Debug.PGODebug > 0 && base.Debug.PGOInline == 2 && baseOffset != lineOffset {
@@ -1113,7 +1407,7 @@ func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCal
 		if base.Debug.PGODebug > 0 {
 			fmt.Printf("hot-big check disallows inlining for call %s (cost %d) at %v in big function %s\n", ir.PkgFuncName(callee), callee.Inl.Cost, ir.Line(n), ir.PkgFuncName(caller))
 		}
-		return false, maxCost, metric, false
+		return false, maxCost, metric, false, false
 	}
 
 	if base.Debug.PGOInline == 2 {
@@ -1121,24 +1415,41 @@ func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCal
 			if base.Debug.PGODebug > 0 {
 				fmt.Printf("%v: prevent inlining of hot call %s (cost %d) in function %s: root function is nosplit. Parent caller = %v\n", ir.Line(n), ir.PkgFuncName(callee), callee.Inl.Cost, ir.PkgFuncName(caller), ir.LinkFuncName(parentCaller))
 			}
-			return false, maxCost, metric, false
+			return false, maxCost, metric, false, false
 		}
 	}
 
 	if metric > inlineHotMaxBudget {
-		return false, inlineHotMaxBudget, metric, false
+		return false, inlineHotMaxBudget, metric, false, false
 	}
 
 	if !base.PGOHash.MatchPosWithInfo(n.Pos(), "inline", nil) {
 		// De-selected by PGO Hash.
-		return false, maxCost, metric, false
+		return false, maxCost, metric, false, false
 	}
 
 	if base.Debug.PGODebug > 0 {
 		fmt.Printf("hot-budget check allows inlining for call %s (cost %d) at %v in function %s\n", ir.PkgFuncName(callee), callee.Inl.Cost, ir.Line(n), ir.PkgFuncName(caller))
 	}
 
-	return true, 0, metric, hot
+	return true, 0, metric, hot, recovered
+}
+
+// pgoReplayCarrierHot reports whether n needs narrow hotness recovery for an
+// exact replay seed or transitive direct carrier edge in an inline copy.
+// Existing profile-key matches are deliberately excluded so that only
+// behavior newly enabled by this recovery consumes the cumulative budget.
+func pgoReplayCarrierHot(n *ir.CallExpr, caller *ir.Func) bool {
+	if !n.PGOReplayCarrierHot || !pgoReplayCarrierEnabled() || caller.Pragma&ir.Nosplit != 0 {
+		return false
+	}
+	if base.Ctxt.PosTable.Pos(n.Pos()).Base().InliningIndex() < 0 {
+		return false
+	}
+	lineOffset := pgoir.NodeLineOffset(n, caller)
+	csi := pgoir.CallSiteInfo{LineOffset: lineOffset, Caller: caller}
+	_, alreadyHot := candHotEdgeMap[csi]
+	return !alreadyHot
 }
 
 // parsePos returns all the inlining positions and the innermost position.
@@ -1158,25 +1469,25 @@ func parsePos(pos src.XPos, posTmp []src.Pos) ([]src.Pos, src.Pos) {
 // indicates that the 'cannot inline' reason should be logged.
 //
 // Preconditions: CanInline(callee) has already been called.
-func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCaller, closureCalledOnce bool, log bool) (bool, int32, bool) {
+func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCaller, closureCalledOnce bool, log bool) (bool, int32, bool, bool) {
 	if callee.Inl == nil {
 		// callee is never inlinable.
 		if log && logopt.Enabled() {
 			logopt.LogOpt(n.Pos(), "cannotInlineCall", "inline", ir.FuncName(callerfn),
 				fmt.Sprintf("%s cannot be inlined", ir.PkgFuncName(callee)))
 		}
-		return false, 0, false
+		return false, 0, false, false
 	}
 
 	forceInl := isForceInlineFunc(callee)
-	ok, maxCost, callSiteScore, hot := inlineCostOK(n, callerfn, callee, bigCaller, closureCalledOnce, forceInl)
+	ok, maxCost, callSiteScore, hot, recovered := inlineCostOK(n, callerfn, callee, bigCaller, closureCalledOnce, forceInl)
 	if forceInl {
 		if !ok {
 			if log && base.Debug.ForceInlineLog > 0 {
 				fmt.Printf("force-inline cannot inline func=%s: cost=%d exceeds budget=%d at %v\n",
 					ir.PkgFuncName(callee), callee.Inl.Cost, forceInlineBudget, ir.Line(n))
 			}
-			return false, 0, false
+			return false, 0, false, false
 		}
 	} else if !ok {
 		// callee cost too high for this call site.
@@ -1184,7 +1495,7 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 			logopt.LogOpt(n.Pos(), "cannotInlineCall", "inline", ir.FuncName(callerfn),
 				fmt.Sprintf("cost %d of %s exceeds max caller cost %d", callee.Inl.Cost, ir.PkgFuncName(callee), maxCost))
 		}
-		return false, 0, false
+		return false, 0, false, false
 	}
 
 	callees, calleeInner := parsePos(n.Pos(), make([]src.Pos, 0, 10))
@@ -1194,7 +1505,7 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 			if log && logopt.Enabled() {
 				logopt.LogOpt(n.Pos(), "cannotInlineCall", "inline", fmt.Sprintf("recursive call to %s", ir.FuncName(callerfn)))
 			}
-			return false, 0, false
+			return false, 0, false, false
 		}
 	}
 
@@ -1209,7 +1520,7 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 			logopt.LogOpt(n.Pos(), "cannotInlineCall", "inline", ir.FuncName(callerfn),
 				fmt.Sprintf("call to runtime function %s in instrumented build", ir.PkgFuncName(callee)))
 		}
-		return false, 0, false
+		return false, 0, false, false
 	}
 
 	if base.Flag.Race && types.IsNoRacePkg(callee.Sym().Pkg) {
@@ -1217,7 +1528,7 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 			logopt.LogOpt(n.Pos(), "cannotInlineCall", "inline", ir.FuncName(callerfn),
 				fmt.Sprintf(`call to into "no-race" package function %s in race build`, ir.PkgFuncName(callee)))
 		}
-		return false, 0, false
+		return false, 0, false, false
 	}
 
 	if base.Debug.Checkptr != 0 && types.IsRuntimePkg(callee.Sym().Pkg) {
@@ -1226,7 +1537,7 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 			logopt.LogOpt(n.Pos(), "cannotInlineCall", "inline", ir.FuncName(callerfn),
 				fmt.Sprintf(`call to into runtime package function %s in -d=checkptr build`, ir.PkgFuncName(callee)))
 		}
-		return false, 0, false
+		return false, 0, false, false
 	}
 
 	// Check if we've already inlined this function at this particular
@@ -1249,7 +1560,7 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 						fmt.Sprintf("repeated recursive cycle to %s", ir.PkgFuncName(callee)))
 				}
 			}
-			return false, 0, false
+			return false, 0, false, false
 		}
 	}
 
@@ -1258,7 +1569,7 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 			ir.PkgFuncName(callee), callee.Inl.Cost, ir.Line(n))
 	}
 
-	return true, callSiteScore, hot
+	return true, callSiteScore, hot, recovered
 }
 
 // mkinlcall returns an OINLCALL node that can replace OCALLFUNC n, or
@@ -1268,10 +1579,27 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 // The result of mkinlcall MUST be assigned back to n, e.g.
 //
 //	n.Left = mkinlcall(n.Left, fn, isddd)
-func mkinlcall(callerfn *ir.Func, n *ir.CallExpr, fn *ir.Func, bigCaller, closureCalledOnce bool) *ir.InlinedCallExpr {
-	ok, score, hot := canInlineCallExpr(callerfn, n, fn, bigCaller, closureCalledOnce, true)
+func mkinlcall(callerfn *ir.Func, n *ir.CallExpr, fn *ir.Func, bigCaller, closureCalledOnce bool, profile *pgoir.Profile, budget *CallSiteBudget) *ir.InlinedCallExpr {
+	ok, score, hot, recovered := canInlineCallExpr(callerfn, n, fn, bigCaller, closureCalledOnce, true)
 	if !ok {
 		return nil
+	}
+	var budgetCost int32
+	if recovered {
+		budgetCost = max(fn.Inl.Cost, int32(0))
+		if budget == nil || budgetCost > inlineReplayCarrierMaxBudget-budget.pgoDevirtualizedCost {
+			if base.Debug.PGODebug > 0 {
+				used := int32(0)
+				if budget != nil {
+					used = budget.pgoDevirtualizedCost
+				}
+				fmt.Printf("hot-devirtualized-budget check disallows inlining for call %s (cost %d, used %d, limit %d) at %v in function %s\n", ir.PkgFuncName(fn), budgetCost, used, inlineReplayCarrierMaxBudget, ir.Line(n), ir.PkgFuncName(callerfn))
+			}
+			// Budget use is monotonic within one inline closure. Once this
+			// call is too expensive, a later fixpoint pass cannot admit it.
+			n.PGOReplayCarrierHot = false
+			return nil
+		}
 	}
 	if hot {
 		hasHotCall[callerfn] = struct{}{}
@@ -1349,12 +1677,17 @@ func mkinlcall(callerfn *ir.Func, n *ir.CallExpr, fn *ir.Func, bigCaller, closur
 		fmt.Printf("%v: Before inlining: %+v\n", ir.Line(n), n)
 	}
 
-	res := InlineCall(callerfn, n, fn, inlIndex)
+	res := InlineCall(callerfn, n, fn, inlIndex, profile)
 
 	if res == nil {
 		base.FatalfAt(n.Pos(), "inlining call to %v failed", fn)
 	}
-
+	if budgetCost != 0 {
+		budget.pgoDevirtualizedCost += budgetCost
+		if base.Debug.PGODebug > 0 {
+			fmt.Printf("hot-devirtualized-budget charged %d (used %d, limit %d) for call %s at %v in function %s\n", budgetCost, budget.pgoDevirtualizedCost, inlineReplayCarrierMaxBudget, ir.PkgFuncName(fn), ir.Line(n), ir.PkgFuncName(callerfn))
+		}
+	}
 	if base.Flag.LowerM > 2 {
 		fmt.Printf("%v: After inlining %+v\n\n", ir.Line(res), res)
 	}

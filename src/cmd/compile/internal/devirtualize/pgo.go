@@ -16,6 +16,7 @@ import (
 	"cmd/internal/src"
 	"encoding/json"
 	"fmt"
+	"internal/buildcfg"
 	"os"
 	"strings"
 )
@@ -103,12 +104,43 @@ type CallStat struct {
 // The primary benefit of this transformation is enabling inlining of the
 // direct call.
 func ProfileGuided(fn *ir.Func, p *pgoir.Profile) {
+	profileGuided(fn, fn, p, true, false, true)
+}
+
+// ProfileGuidedInlined performs call devirtualization on fn using the profile
+// of the original function. fn is a freshly decoded copy of original's body
+// that is about to be inlined into another function.
+func ProfileGuidedInlined(fn, original *ir.Func, p *pgoir.Profile) {
+	profileGuided(fn, original, p, false, true, false)
+}
+
+// profileGuided performs call devirtualization on fn. profileFn identifies
+// the function whose name and source position should be used to match calls
+// against the profile; it may differ from fn when processing an inline body.
+// reportCallStats is false for inline copies because CallStat can't represent
+// both the original profile call site and the outermost inline position.
+// recordReplaySeeds is true only for original local bodies; successful exact
+// devirtualization edges are recorded there and filtered by the inlining CDF
+// after CanInline.
+func profileGuided(fn, profileFn *ir.Func, p *pgoir.Profile, reportCallStats, markInlineCopy, recordReplaySeeds bool) {
 	ir.CurFunc = fn
 
-	name := ir.LinkFuncName(fn)
+	name := ir.LinkFuncName(profileFn)
+
+	// Two-level logs for the pgodevirtinline feature: original-body
+	// devirtualizations act as replay seeds, and devirtualizations on
+	// decoded inline bodies are replays. Only those two paths are logged.
+	logLevel := 0
+	if buildcfg.Experiment.PGODevirtInline && (recordReplaySeeds || markInlineCopy) {
+		logLevel = base.Debug.PgoDevirtLog
+	}
+	appliedCount := 0
+	if logLevel > 1 {
+		fmt.Printf("pgodevirtinline: processing function %s\n", name)
+	}
 
 	var jsonW *json.Encoder
-	if base.Debug.PGODebug >= 3 {
+	if reportCallStats && base.Debug.PGODebug >= 3 {
 		jsonW = json.NewEncoder(os.Stdout)
 	}
 
@@ -124,13 +156,16 @@ func ProfileGuided(fn *ir.Func, p *pgoir.Profile) {
 		if !ok {
 			return n
 		}
+		if markInlineCopy && inline.IsPGOReplayCarrierBridge(profileFn, call) {
+			call.PGOReplayCarrierHot = true
+		}
 
 		var stat *CallStat
-		if base.Debug.PGODebug >= 3 {
+		if jsonW != nil {
 			// Statistics about every single call. Handy for external data analysis.
 			//
 			// TODO(prattmic): Log via logopt?
-			stat = constructCallStat(p, fn, name, call)
+			stat = constructCallStat(p, profileFn, name, call)
 			if stat != nil {
 				defer func() {
 					jsonW.Encode(&stat)
@@ -159,15 +194,24 @@ func ProfileGuided(fn *ir.Func, p *pgoir.Profile) {
 		var weight int64
 		switch op {
 		case ir.OCALLFUNC:
-			newNode, callee, weight = maybeDevirtualizeFunctionCall(p, fn, call)
+			newNode, callee, weight = maybeDevirtualizeFunctionCall(p, profileFn, fn, call, markInlineCopy)
 		case ir.OCALLINTER:
-			newNode, callee, weight = maybeDevirtualizeInterfaceCall(p, fn, call)
+			newNode, callee, weight = maybeDevirtualizeInterfaceCall(p, profileFn, fn, call, markInlineCopy)
 		default:
 			panic("unreachable")
 		}
 
 		if newNode == nil {
 			return n
+		}
+		if logLevel > 0 {
+			appliedCount++
+			if logLevel > 1 {
+				fmt.Printf("pgodevirtinline: devirtualized call to %s with weight %d\n", ir.LinkFuncName(callee), weight)
+			}
+		}
+		if recordReplaySeeds {
+			inline.RecordPGOReplaySeedCandidate(profileFn, call, callee)
 		}
 
 		if stat != nil {
@@ -179,18 +223,22 @@ func ProfileGuided(fn *ir.Func, p *pgoir.Profile) {
 	}
 
 	ir.EditChildren(fn, edit)
+
+	if logLevel > 0 && (appliedCount > 0 || logLevel > 1) {
+		fmt.Printf("pgodevirtinline: completed optimization for function %s, applied %d devirtualizations\n", name, appliedCount)
+	}
 }
 
 // Devirtualize interface call if possible and eligible. Returns the new
 // ir.Node if call was devirtualized, and if so also the callee and weight of
 // the devirtualized edge.
-func maybeDevirtualizeInterfaceCall(p *pgoir.Profile, fn *ir.Func, call *ir.CallExpr) (ir.Node, *ir.Func, int64) {
+func maybeDevirtualizeInterfaceCall(p *pgoir.Profile, profileFn, fn *ir.Func, call *ir.CallExpr, markInlineCopy bool) (ir.Node, *ir.Func, int64) {
 	if base.Debug.PGODevirtualize < 1 {
 		return nil, nil, 0
 	}
 
 	// Bail if we do not have a hot callee.
-	callee, weight := findHotConcreteInterfaceCallee(p, fn, call)
+	callee, weight := findHotConcreteInterfaceCallee(p, profileFn, call)
 	if callee == nil {
 		return nil, nil, 0
 	}
@@ -208,13 +256,14 @@ func maybeDevirtualizeInterfaceCall(p *pgoir.Profile, fn *ir.Func, call *ir.Call
 		return nil, nil, 0
 	}
 
-	return rewriteInterfaceCall(call, fn, callee, ctyp), callee, weight
+	markReplayHot := markInlineCopy && inline.IsPGOReplaySeedEdge(profileFn, call, callee)
+	return rewriteInterfaceCall(call, fn, callee, ctyp, markReplayHot), callee, weight
 }
 
 // Devirtualize an indirect function call if possible and eligible. Returns the new
 // ir.Node if call was devirtualized, and if so also the callee and weight of
 // the devirtualized edge.
-func maybeDevirtualizeFunctionCall(p *pgoir.Profile, fn *ir.Func, call *ir.CallExpr) (ir.Node, *ir.Func, int64) {
+func maybeDevirtualizeFunctionCall(p *pgoir.Profile, profileFn, fn *ir.Func, call *ir.CallExpr, markInlineCopy bool) (ir.Node, *ir.Func, int64) {
 	if base.Debug.PGODevirtualize < 2 {
 		return nil, nil, 0
 	}
@@ -226,7 +275,7 @@ func maybeDevirtualizeFunctionCall(p *pgoir.Profile, fn *ir.Func, call *ir.CallE
 	}
 
 	// Bail if we do not have a hot callee.
-	callee, weight := findHotConcreteFunctionCallee(p, fn, call)
+	callee, weight := findHotConcreteFunctionCallee(p, profileFn, call)
 	if callee == nil {
 		return nil, nil, 0
 	}
@@ -293,7 +342,8 @@ func maybeDevirtualizeFunctionCall(p *pgoir.Profile, fn *ir.Func, call *ir.CallE
 		return nil, nil, 0
 	}
 
-	return rewriteFunctionCall(call, fn, callee), callee, weight
+	markReplayHot := markInlineCopy && inline.IsPGOReplaySeedEdge(profileFn, call, callee)
+	return rewriteFunctionCall(call, fn, callee, markReplayHot), callee, weight
 }
 
 // shouldPGODevirt checks if we should perform PGO devirtualization to the
@@ -489,7 +539,7 @@ func condCall(curfn *ir.Func, pos src.XPos, cond ir.Node, thenCall, elseCall *ir
 
 // rewriteInterfaceCall devirtualizes the given interface call using a direct
 // method call to concretetyp.
-func rewriteInterfaceCall(call *ir.CallExpr, curfn, callee *ir.Func, concretetyp *types.Type) ir.Node {
+func rewriteInterfaceCall(call *ir.CallExpr, curfn, callee *ir.Func, concretetyp *types.Type, markInlineCopy bool) ir.Node {
 	if base.Flag.LowerM != 0 {
 		fmt.Printf("%v: PGO devirtualizing interface call %v to %v\n", ir.Line(call), call.Fun, callee)
 	}
@@ -545,6 +595,7 @@ func rewriteInterfaceCall(call *ir.CallExpr, curfn, callee *ir.Func, concretetyp
 	// Copy slice so edits in one location don't affect another.
 	argvars = append([]ir.Node(nil), argvars...)
 	concreteCall := typecheck.Call(pos, concreteCallee, argvars, call.IsDDD).(*ir.CallExpr)
+	concreteCall.PGOReplayCarrierHot = markInlineCopy
 
 	res := condCall(curfn, pos, tmpok, concreteCall, call, init)
 
@@ -557,7 +608,7 @@ func rewriteInterfaceCall(call *ir.CallExpr, curfn, callee *ir.Func, concretetyp
 
 // rewriteFunctionCall devirtualizes the given OCALLFUNC using a direct
 // function call to callee.
-func rewriteFunctionCall(call *ir.CallExpr, curfn, callee *ir.Func) ir.Node {
+func rewriteFunctionCall(call *ir.CallExpr, curfn, callee *ir.Func, markInlineCopy bool) ir.Node {
 	if base.Flag.LowerM != 0 {
 		fmt.Printf("%v: PGO devirtualizing function call %v to %v\n", ir.Line(call), call.Fun, callee)
 	}
@@ -617,6 +668,7 @@ func rewriteFunctionCall(call *ir.CallExpr, curfn, callee *ir.Func) ir.Node {
 	// Copy slice so edits in one location don't affect another.
 	argvars = append([]ir.Node(nil), argvars...)
 	concreteCall := typecheck.Call(pos, callee.Nname, argvars, call.IsDDD).(*ir.CallExpr)
+	concreteCall.PGOReplayCarrierHot = markInlineCopy
 
 	res := condCall(curfn, pos, pcEq, concreteCall, call, init)
 

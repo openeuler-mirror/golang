@@ -14,11 +14,13 @@ import (
 	"strings"
 
 	"cmd/compile/internal/base"
+	"cmd/compile/internal/devirtualize"
 	"cmd/compile/internal/dwarfgen"
 	"cmd/compile/internal/inline"
 	"cmd/compile/internal/inline/interleaved"
 	"cmd/compile/internal/ir"
 	"cmd/compile/internal/objw"
+	"cmd/compile/internal/pgoir"
 	"cmd/compile/internal/reflectdata"
 	"cmd/compile/internal/staticinit"
 	"cmd/compile/internal/typecheck"
@@ -3449,7 +3451,7 @@ var inlgen = 0
 
 // unifiedInlineCall implements inline.NewInline by re-reading the function
 // body from its Unified IR export data.
-func unifiedInlineCall(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlIndex int) *ir.InlinedCallExpr {
+func unifiedInlineCall(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlIndex int, profile *pgoir.Profile) *ir.InlinedCallExpr {
 	pri, ok := bodyReaderFor(fn)
 	if !ok {
 		base.FatalfAt(call.Pos(), "cannot inline call to %v: missing inline body", fn)
@@ -3556,6 +3558,16 @@ func unifiedInlineCall(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlInd
 
 			r.curfn.Body = r.stmts()
 			r.curfn.Endlineno = r.pos()
+
+			if buildcfg.Experiment.PGODevirtInline && profile != nil && base.Debug.PGODevirtualize > 0 {
+				// Local inline bodies are decoded from Unified IR written
+				// before PGO devirtualization. Replay the transformation on
+				// this fresh body using the original function's profile key.
+				if base.Debug.PgoDevirtLog > 1 {
+					fmt.Printf("pgodevirtinline: replaying PGO devirtualization on decoded inline body of %s\n", ir.LinkFuncName(fn))
+				}
+				devirtualize.ProfileGuidedInlined(r.curfn, fn, profile)
+			}
 		}
 
 		// TODO(mdempsky): This shouldn't be necessary. Inlining might
@@ -3563,7 +3575,11 @@ func unifiedInlineCall(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlInd
 		// potentially be recursively inlined themselves; but we shouldn't
 		// need to read in the non-inlined bodies for the declarations
 		// themselves. But currently it's an easy fix to #50552.
-		readBodies(typecheck.Target, true)
+		bodiesProfile := profile
+		if !buildcfg.Experiment.PGODevirtInline {
+			bodiesProfile = nil
+		}
+		readBodies(typecheck.Target, true, bodiesProfile)
 
 		// Replace any "return" statements within the function body.
 		var edit func(ir.Node) ir.Node

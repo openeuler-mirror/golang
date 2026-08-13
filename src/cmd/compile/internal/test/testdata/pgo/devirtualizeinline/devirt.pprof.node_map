@@ -1,0 +1,13 @@
+GO PREPROFILE V1
+example.com/pgo/devirtualizeinline.wrapper
+example.com/pgo/devirtualizeinline.Hot.Work
+1 100
+example.com/pgo/devirtualizeinline.loop
+example.com/pgo/devirtualizeinline.wrapper
+3 100
+example.com/pgo/devirtualizeinline.funcWrapper
+example.com/pgo/devirtualizeinline.HotFunc
+1 100
+example.com/pgo/devirtualizeinline.funcLoop
+example.com/pgo/devirtualizeinline.funcWrapper
+3 100
