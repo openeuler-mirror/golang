@@ -175,6 +175,18 @@ func initIntrinsics(cfg *intrinsicBuildConfig) {
 		},
 		sys.ARM64, sys.Loong64, sys.MIPS, sys.MIPS64, sys.PPC64, sys.RISCV64)
 
+	// base64SimdEnabled is a stub in encoding/base64 that the compiler replaces with a
+	// compile-time constant based on the -Base64Simd flag, enabling DCE of the unused path.
+	// The flag is forced off on other architectures; the intrinsic is still registered
+	// there so that the call is not inlined and the generated code matches a build
+	// without the SIMD hooks.
+	base64simdVal := base.Flag.Base64Simd
+	add("encoding/base64", "base64SimdEnabled",
+		func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {
+			return s.constBool(base64simdVal)
+		},
+		all...)
+
 	/******** internal/runtime/sys ********/
 	add("internal/runtime/sys", "GetCallerPC",
 		func(s *state, n *ir.CallExpr, args []*ssa.Value) *ssa.Value {

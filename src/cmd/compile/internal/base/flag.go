@@ -131,6 +131,7 @@ type CmdFlags struct {
 
 	AggressiveProve     bool "help:\"enable additional rules to prove more bound checks\""
 	BytesStringBytesOpt bool "help:\"let []byte(string(b)) copy directly from b, via makeslicecopy when it escapes\""
+	Base64Simd          bool "help:\"enable base64 SIMD optimization on arm64\""
 
 	// Configuration derived from flags; not a flag itself.
 	Cfg struct {
@@ -171,6 +172,7 @@ func ParseFlags() {
 	Flag.DwarfLocationLists = &Ctxt.Flag_locationlists
 	*Flag.DwarfLocationLists = true
 	Flag.Dynlink = &Ctxt.Flag_dynlink
+	Flag.Base64Simd = false
 	Flag.CcmpGen = false
 	Flag.EmbedCfg = readEmbedCfg
 	Flag.Env = addEnv
@@ -394,6 +396,10 @@ func ParseFlags() {
 	// https://golang.org/issue/67502
 	if buildcfg.GOOS == "plan9" && buildcfg.GOARCH == "386" {
 		Debug.AlignHot = 0
+	}
+
+	if buildcfg.GOARCH != "arm64" {
+		Flag.Base64Simd = false
 	}
 }
 
