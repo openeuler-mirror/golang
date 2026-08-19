@@ -184,4 +184,8 @@ type Flags struct {
 	// PGODevirtInline replays PGO devirtualization on local function
 	// bodies decoded for inlining (go.dev/issue/62245). Off by default.
 	PGODevirtInline bool
+
+	// GreenTea16B enables the Green Tea sparse-scan collect pass
+	// specialized for 16-byte objects. Off by default.
+	GreenTea16B bool
 }

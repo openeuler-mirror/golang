@@ -38,6 +38,7 @@ package runtime
 
 import (
 	"internal/goarch"
+	"internal/goexperiment"
 	"internal/runtime/atomic"
 	"internal/runtime/gc"
 	"internal/runtime/gc/scan"
@@ -1023,35 +1024,39 @@ func scanObjectSmall(spanBase, b, objSize uintptr, gcw *gcWork) {
 }
 
 func scanObjectsSmall(base, objSize uintptr, elems uint16, gcw *gcWork, scans *gc.ObjMask) {
-	nptrs := 0
-	for i, bits := range scans {
-		if i*(goarch.PtrSize*8) > int(elems) {
-			break
-		}
-		n := sys.OnesCount64(uint64(bits))
-		hbitsBase, _ := spanHeapBitsRange(base, gc.PageSize, objSize)
-		hbits := (*byte)(unsafe.Pointer(hbitsBase))
-		for range n {
-			j := sys.TrailingZeros64(uint64(bits))
-			bits &^= 1 << j
-
-			b := base + uintptr(i*(goarch.PtrSize*8)+j)*objSize
-			ptrBits := extractHeapBitsSmall(hbits, base, b, objSize)
-			gcw.heapScanWork += int64(sys.Len64(uint64(ptrBits)) * goarch.PtrSize)
-
-			n := sys.OnesCount64(uint64(ptrBits))
+	var nptrs int
+	if goexperiment.GreenTea16B && objSize == 2*goarch.PtrSize {
+		nptrs = scanCollectSmall16(base, elems, gcw, scans)
+	} else {
+		for i, bits := range scans {
+			if i*(goarch.PtrSize*8) > int(elems) {
+				break
+			}
+			n := sys.OnesCount64(uint64(bits))
+			hbitsBase, _ := spanHeapBitsRange(base, gc.PageSize, objSize)
+			hbits := (*byte)(unsafe.Pointer(hbitsBase))
 			for range n {
-				k := sys.TrailingZeros64(uint64(ptrBits))
-				ptrBits &^= 1 << k
-				addr := b + uintptr(k)*goarch.PtrSize
+				j := sys.TrailingZeros64(uint64(bits))
+				bits &^= 1 << j
 
-				// Prefetch addr since we're about to use it. This point for prefetching
-				// was chosen empirically.
-				sys.Prefetch(addr)
+				b := base + uintptr(i*(goarch.PtrSize*8)+j)*objSize
+				ptrBits := extractHeapBitsSmall(hbits, base, b, objSize)
+				gcw.heapScanWork += int64(sys.Len64(uint64(ptrBits)) * goarch.PtrSize)
 
-				// N.B. ptrBuf is always large enough to hold pointers for an entire 1-page span.
-				gcw.ptrBuf[nptrs] = addr
-				nptrs++
+				n := sys.OnesCount64(uint64(ptrBits))
+				for range n {
+					k := sys.TrailingZeros64(uint64(ptrBits))
+					ptrBits &^= 1 << k
+					addr := b + uintptr(k)*goarch.PtrSize
+
+					// Prefetch addr since we're about to use it. This point for prefetching
+					// was chosen empirically.
+					sys.Prefetch(addr)
+
+					// N.B. ptrBuf is always large enough to hold pointers for an entire 1-page span.
+					gcw.ptrBuf[nptrs] = addr
+					nptrs++
+				}
 			}
 		}
 	}
@@ -1068,6 +1073,50 @@ func scanObjectsSmall(base, objSize uintptr, elems uint16, gcw *gcWork, scans *g
 			}
 		}
 	}
+}
+
+// scanCollectSmall16 is the collect pass specialized for two-word (16-byte)
+// objects. Each object covers exactly two pointer words at an even word offset,
+// so its pointer bits require one bitmap read and its two addresses can be
+// collected without a loop.
+func scanCollectSmall16(base uintptr, elems uint16, gcw *gcWork, scans *gc.ObjMask) int {
+	const objSize = 2 * goarch.PtrSize
+	hbitsBase, _ := spanHeapBitsRange(base, gc.PageSize, objSize)
+	hbits := (*byte)(unsafe.Pointer(hbitsBase))
+	nptrs := 0
+	for i, bits := range scans {
+		if i*(goarch.PtrSize*8) > int(elems) {
+			break
+		}
+		n := sys.OnesCount64(uint64(bits))
+		for range n {
+			j := sys.TrailingZeros64(uint64(bits))
+			bits &^= 1 << j
+
+			idx := uintptr(i*(goarch.PtrSize*8) + j)
+			b := base + idx*objSize
+			bitOffset := idx * 2
+			wordIndex := bitOffset / ptrBits
+			shift := bitOffset % ptrBits
+			word := (*uintptr)(unsafe.Pointer(addb(hbits, goarch.PtrSize*wordIndex)))
+			ptrBits := (*word >> shift) & 3
+			gcw.heapScanWork += int64(sys.Len64(uint64(ptrBits)) * goarch.PtrSize)
+
+			if ptrBits&1 != 0 {
+				addr := b
+				sys.Prefetch(addr)
+				gcw.ptrBuf[nptrs] = addr
+				nptrs++
+			}
+			if ptrBits&2 != 0 {
+				addr := b + goarch.PtrSize
+				sys.Prefetch(addr)
+				gcw.ptrBuf[nptrs] = addr
+				nptrs++
+			}
+		}
+	}
+	return nptrs
 }
 
 func extractHeapBitsSmall(hbits *byte, spanBase, addr, elemsize uintptr) uintptr {
