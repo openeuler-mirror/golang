@@ -995,6 +995,7 @@ var optab = []Optab{
 	{obj.ANOP, C_VREG, C_NONE, C_NONE, C_NONE, C_NONE, 0, 0, 0, 0, 0},
 	{obj.APCALIGN, C_LCON, C_NONE, C_NONE, C_NONE, C_NONE, 0, 0, 0, 0, 0},    // align code
 	{obj.APCALIGNMAX, C_LCON, C_NONE, C_NONE, C_LCON, C_NONE, 0, 0, 0, 0, 0}, // align code, conditional
+	{obj.AFETCHPAD, C_LCON, C_NONE, C_NONE, C_NONE, C_NONE, 0, 0, 0, 0, 0},   // NOP padding, size = From.Offset (fetchgroupalign)
 }
 
 // Valid pstate field values, and value to use in instruction.
@@ -1243,6 +1244,12 @@ func span7(ctxt *obj.Link, cursym *obj.LSym, newprog obj.ProgAlloc) {
 		pc += int64(c.asmsizeBytes(p))
 	}
 
+	// fetchgroupalign: pad loops so post-CALL dependent pairs do not
+	// straddle 32B fetch-group boundaries (Kunpeng 950).
+	if mode := fetchPadEffectiveMode(ctxt); mode > 0 {
+		c.fetchPadAlign(mode)
+	}
+
 	/*
 	 * if any procedure is large enough to
 	 * generate a large SBRA branch, then
@@ -1268,6 +1275,11 @@ func span7(ctxt *obj.Link, cursym *obj.LSym, newprog obj.ProgAlloc) {
 	for p := c.cursym.Func().Text.Link; p != nil; p = p.Link {
 		c.pc = p.Pc
 		switch p.As {
+		case obj.AFETCHPAD:
+			// emit From.Offset bytes worth of NOPs (marker form emits none)
+			for i := int64(0); i < p.From.Offset/4; i++ {
+				buf.emit(OP_NOOP)
+			}
 		case obj.APCALIGN, obj.APCALIGNMAX:
 			v := obj.AlignmentPaddingLength(int32(p.Pc), p, c.ctxt)
 			for i := 0; i < v/4; i++ {
@@ -1330,6 +1342,13 @@ func (cb *codeBuffer) finish() {
 // Return the size of the assembled Prog, in bytes.
 func (c *ctxt7) asmsizeBytes(p *obj.Prog) int {
 	switch p.As {
+	case obj.AFETCHPAD:
+		// Marker form (From.Offset < 0) takes no space; padding form
+		// emits From.Offset bytes of NOP.
+		if p.From.Offset < 0 {
+			return 0
+		}
+		return int(p.From.Offset)
 	case obj.APCALIGN, obj.APCALIGNMAX:
 		return obj.AlignmentPadding(int32(p.Pc), p, c.ctxt, c.cursym)
 	case obj.ANOP, obj.AFUNCDATA, obj.APCDATA:
@@ -3698,6 +3717,7 @@ func buildop(ctxt *obj.Link) {
 			obj.AFUNCDATA,
 			obj.APCALIGN,
 			obj.APCALIGNMAX,
+			obj.AFETCHPAD,
 			obj.APCDATA:
 			break
 		}

@@ -683,6 +683,7 @@ var Anames = []string{
 	"NOP",
 	"PCALIGN",
 	"PCALIGNMAX",
+	"FETCHPAD",
 	"PCDATA",
 	"RET",
 	"GETCALLERPC",

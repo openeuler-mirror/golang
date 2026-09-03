@@ -37,6 +37,8 @@ type DebugFlags struct {
 	EscapeAliasCheck      int    `help:"enable additional validation for alias analysis" concurrent:"ok"`
 	Export                int    `help:"print export data"`
 	FIPSHash              string `help:"hash value for FIPS debugging" concurrent:"ok"`
+	FetchGroupAlign       int    `help:"pad loops so post-CALL dependent pairs avoid fetch-group straddle (arm64, 1=PGO hot loops, 2=all loops with calls)" concurrent:"ok"`
+	FetchGroupAlignLog    int    `help:"print fetchgroupalign optimization log"`
 	Fmahash               string `help:"hash value for use in debugging platform-dependent multiply-add use" concurrent:"ok"`
 	FreeAppend            int    `help:"insert frees of append results when proven safe (0 disabled, 1 enabled, 2 enabled + log)" concurrent:"ok"`
 	GCAdjust              int    `help:"log adjustments to GOGC" concurrent:"ok"`

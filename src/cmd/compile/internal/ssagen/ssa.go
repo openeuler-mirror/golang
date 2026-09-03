@@ -7063,6 +7063,12 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 		fmt.Printf("alignhotloop: processing function %s\n", f.Name)
 	}
 
+	// fetchgroupalign (arm64): pad loops so that post-CALL dependent
+	// instruction pairs do not straddle 32B fetch-group boundaries.
+	// Mode 1 processes PGO-hot loop headers marked below; mode 2
+	// (-d fetchgroupalign=2) processes all loops containing calls.
+	fetchPadMode := base.Ctxt.FetchGroupAlign
+
 	// Emit basic blocks
 	for i, b := range f.Blocks {
 
@@ -7084,6 +7090,13 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 					fmt.Printf("alignhotloop: aligning PGO-hot loop header block b%d to %d bytes (require %d)\n", b.ID, hotAlign, hotRequire)
 				}
 			}
+		}
+
+		if fetchPadMode == 1 && b.Hotness&ssa.HotPgoInitial == ssa.HotPgoInitial {
+			// Mark PGO-hot loop headers; the arm64 assembler computes and
+			// applies the actual padding (fetchgroupalign).
+			p := s.pp.Prog(obj.AFETCHPAD)
+			p.From.SetConst(-1)
 		}
 
 		s.bstart[b.ID] = s.pp.Next
@@ -7255,7 +7268,7 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 		// inline marks.
 		for p := s.pp.Text; p != nil; p = p.Link {
 			if p.As == obj.ANOP || p.As == obj.AFUNCDATA || p.As == obj.APCDATA || p.As == obj.ATEXT ||
-				p.As == obj.APCALIGN || p.As == obj.APCALIGNMAX || Arch.LinkArch.Family == sys.Wasm {
+				p.As == obj.APCALIGN || p.As == obj.APCALIGNMAX || p.As == obj.AFETCHPAD || Arch.LinkArch.Family == sys.Wasm {
 				// Don't use 0-sized instructions as inline marks, because we need
 				// to identify inline mark instructions by pc offset.
 				// (Some of these instructions are sometimes zero-sized, sometimes not.

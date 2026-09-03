@@ -175,4 +175,9 @@ type Flags struct {
 	// alignment is not helpful on some arm64 cores (e.g. Apple Silicon);
 	// default arm64 builds are unchanged.
 	AlignHotLoop bool
+
+	// FetchGroupAlign pads hot loops so that post-CALL dependent
+	// instruction pairs do not straddle 32B fetch-group boundaries
+	// (Kunpeng fetch-group phase alignment). arm64 only, off by default.
+	FetchGroupAlign bool
 }

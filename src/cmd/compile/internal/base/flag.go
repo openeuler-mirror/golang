@@ -327,6 +327,13 @@ func ParseFlags() {
 	Ctxt.AArch64LdStLog = Debug.AArch64LdStLog
 	Ctxt.Flag_maymorestack = Debug.MayMoreStack
 	Ctxt.Flag_noRefName = Debug.NoRefName != 0
+	if buildcfg.Experiment.FetchGroupAlign && Ctxt.Arch.Name == "arm64" {
+		Ctxt.FetchGroupAlign = int32(Debug.FetchGroupAlign)
+		if Ctxt.FetchGroupAlign == 0 {
+			Ctxt.FetchGroupAlign = 1
+		}
+		Ctxt.FetchGroupAlignLog = Debug.FetchGroupAlignLog
+	}
 
 	if flag.NArg() < 1 {
 		usage()
