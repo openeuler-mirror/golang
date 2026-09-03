@@ -7036,7 +7036,31 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 			// adds slightly less to the (PGO-compiled) binary size.
 			hotAlign = 64
 			hotRequire = 31
+		case "arm64":
+			// Kunpeng hip12 (KP950) has a 32-byte instruction-fetch
+			// window (measured); a hot loop header whose back-edge
+			// compare+branch pair straddles a window boundary pays
+			// ~+1.45 cycles per entry, which a wide out-of-order core
+			// cannot hide. Aligning the header to 32B removes that
+			// cost. hotRequire=16 pays only shallow padding (at most
+			// half a window): deep pads that fix nothing were measured
+			// to cause the large branch-predictor-aliasing regressions.
+			// Gated behind GOEXPERIMENT=alignhotloop and off by default,
+			// since alignment is not helpful on some other arm64 cores
+			// (e.g. Apple Silicon), so default arm64 builds are unchanged.
+			if buildcfg.Experiment.AlignHotLoop {
+				hotAlign = 32
+				hotRequire = 16
+			}
 		}
+	}
+	alignHotLoopLog := 0
+	alignHotLoopCount := 0
+	if buildcfg.Experiment.AlignHotLoop && hotAlign > 0 && base.Debug.AlignHotLoopLog > 0 {
+		alignHotLoopLog = base.Debug.AlignHotLoopLog
+	}
+	if alignHotLoopLog > 1 {
+		fmt.Printf("alignhotloop: processing function %s\n", f.Name)
 	}
 
 	// Emit basic blocks
@@ -7054,6 +7078,12 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 			p := s.pp.Prog(obj.APCALIGNMAX)
 			p.From.SetConst(hotAlign)
 			p.To.SetConst(hotRequire)
+			if alignHotLoopLog > 0 {
+				alignHotLoopCount++
+				if alignHotLoopLog > 1 {
+					fmt.Printf("alignhotloop: aligning PGO-hot loop header block b%d to %d bytes (require %d)\n", b.ID, hotAlign, hotRequire)
+				}
+			}
 		}
 
 		s.bstart[b.ID] = s.pp.Next
@@ -7176,6 +7206,9 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 				progToBlock[x] = b
 			}
 		}
+	}
+	if alignHotLoopLog > 0 && (alignHotLoopCount > 0 || alignHotLoopLog > 1) {
+		fmt.Printf("alignhotloop: completed optimization for function %s, applied %d loop header alignments\n", f.Name, alignHotLoopCount)
 	}
 	if f.Blocks[len(f.Blocks)-1].Kind == ssa.BlockExit {
 		// We need the return address of a panic call to

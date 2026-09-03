@@ -168,4 +168,11 @@ type Flags struct {
 	// MemEqualOpt enables the restructured arm64 memequal for small
 	// sizes (CL 798720). arm64 only, off by default.
 	MemEqualOpt bool
+
+	// AlignHotLoop enables hot loop header alignment on arm64: loop
+	// headers selected by -d=alignhot are aligned to the 32-byte
+	// instruction-fetch window via PCALIGNMAX. Off by default because
+	// alignment is not helpful on some arm64 cores (e.g. Apple Silicon);
+	// default arm64 builds are unchanged.
+	AlignHotLoop bool
 }
