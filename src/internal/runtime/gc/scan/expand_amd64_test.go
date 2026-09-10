@@ -17,3 +17,10 @@ func TestExpandAVX512(t *testing.T) {
 	}
 	testExpand(t, scan.ExpandAVX512)
 }
+
+func BenchmarkExpandAVX512(b *testing.B) {
+	if !scan.CanAVX512() {
+		b.Skip("no AVX512")
+	}
+	benchmarkExpand(b, scan.ExpandAVX512)
+}

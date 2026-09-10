@@ -51,6 +51,43 @@ func testScanSpanPacked(t *testing.T, scanF scanFunc) {
 			t.Errorf("want scanned pointers %d, got %d", bufR[:nR], bufF[:nF])
 		}
 	})
+
+	// Random object masks at several densities. testObjs only marks
+	// one or two objects at a time, which never exercises several
+	// non-empty frames in a row. Also zero some words so that nil
+	// filtering is exercised.
+	for i := range mem {
+		if rnd.IntN(5) == 0 {
+			mem[i] = 0
+		}
+	}
+	for sizeClass := range gc.NumSizeClasses {
+		if sizeClass == 0 {
+			continue
+		}
+		size := uintptr(gc.SizeClassToSize[sizeClass])
+		if size > gc.MinSizeForMallocHeader {
+			break
+		}
+		nObj := int(uintptr(gc.SizeClassToNPages[sizeClass]) * gc.PageSize / size)
+		for _, pct := range []int{10, 50, 100} {
+			t.Run(fmt.Sprintf("size=%d/random/pct=%d", size, pct), func(t *testing.T) {
+				for range 20 {
+					var objs gc.ObjMask
+					for _, i := range rnd.Perm(nObj)[:nObj*pct/100] {
+						objs[i/goarch.PtrBits] |= 1 << (i % goarch.PtrBits)
+					}
+					nF := scanF(unsafe.Pointer(&mem[0]), &bufF[0], &objs, uintptr(sizeClass), &ptrs)
+					nR := scanR(unsafe.Pointer(&mem[0]), &bufR[0], &objs, uintptr(sizeClass), &ptrs)
+					if nR != nF {
+						t.Errorf("objs %x: want %d count, got %d", objs, nR, nF)
+					} else if !slices.Equal(bufF[:nF], bufR[:nR]) {
+						t.Errorf("objs %x: want scanned pointers %d, got %d", objs, bufR[:nR], bufF[:nF])
+					}
+				}
+			})
+		}
+	}
 }
 
 func testObjs(t *testing.T, f func(t *testing.T, sizeClass int, objMask *gc.ObjMask)) {

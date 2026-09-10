@@ -24,12 +24,26 @@ func fatalf(f string, args ...any) {
 
 type File struct {
 	w      io.Writer
+	arch   string
 	funcs  []*Func
 	consts []fileConst
 }
 
 func NewFile(w io.Writer) *File {
-	return &File{w: w}
+	return &File{w: w, arch: "amd64"}
+}
+
+// SetArch sets the target architecture of the file. The default is
+// "amd64". This affects register naming and instruction selection
+// during compilation; it is up to the caller to only use operations
+// available on the target architecture.
+func (f *File) SetArch(arch string) {
+	switch arch {
+	case "amd64", "arm64":
+	default:
+		fatalf("unsupported arch %q", arch)
+	}
+	f.arch = arch
 }
 
 func (f *File) AddFunc(fn *Func) {
@@ -160,6 +174,10 @@ func (fn *Func) write(w io.Writer) {
 
 func (f *File) Compile() {
 	// TODO: CSE constants across the whole file
+
+	// Register naming is resolved at emit time via package-level state.
+	// Compilation is single-threaded, one File at a time.
+	setArch(f.arch)
 
 	fmt.Fprintf(f.w, `#include "go_asm.h"
 #include "textflag.h"
@@ -350,6 +368,10 @@ func makeLoad(deref *op) *op {
 		inst = "MOVQ"
 	case regClassZ:
 		inst = "VMOVDQU64"
+	case regClassV:
+		// 128-bit load. Unlike VLD1, FMOVQ supports immediate
+		// offsets and SB-relative addressing.
+		inst = "FMOVQ"
 	}
 	// The load references deref rather than deref.args[0] because when we
 	// assign locations, the deref op gets the memory location to load from,
@@ -369,6 +391,13 @@ func (h opHeap) Less(i, j int) bool {
 			return 1
 		}
 		if len(o.args) > 0 && (o.args[0].op == "deref" || o.args[0].op == "const") {
+			if o.kind != nil && o.kind.reg == regClassV {
+				// NEON functions use many more constants than we have
+				// registers, so schedule their loads as late as possible
+				// (in practice, just before first use, because loads have
+				// the highest op IDs) to keep live ranges short.
+				return 100
+			}
 			// Memory load
 			return 2
 		}
@@ -466,6 +495,26 @@ func (fn *Func) emit(f *File, locs map[*op]loc) {
 		switch o.op {
 		case "addConst":
 			fatalf("addConst not lowered")
+		}
+
+		// NEON instructions need arrangement suffixes on vector
+		// registers and, for VTBL, brackets around the table register,
+		// so they don't fit the generic emission path below.
+		switch o.op {
+		case "FMOVQ":
+			// Only used as a 128-bit load into a V register, which is
+			// written as an F register in this form.
+			fmt.Fprintf(w, "\tFMOVQ %s, F%d\n", locs[o.args[0]].LocString(), locs[o].(locReg).reg)
+			continue
+		case "VTBL":
+			// args are [table, index].
+			fmt.Fprintf(w, "\tVTBL %s.B16, [%s.B16], %s.B16\n",
+				locs[o.args[1]].LocString(), locs[o.args[0]].LocString(), locs[o].LocString())
+			continue
+		case "VCMTST", "VAND", "VORR":
+			fmt.Fprintf(w, "\t%s %s.B16, %s.B16, %s.B16\n",
+				o.op, locs[o.args[0]].LocString(), locs[o.args[1]].LocString(), locs[o].LocString())
+			continue
 		}
 
 		opName := o.op

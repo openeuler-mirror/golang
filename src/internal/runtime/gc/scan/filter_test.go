@@ -5,7 +5,9 @@
 package scan_test
 
 import (
+	"fmt"
 	"internal/runtime/gc/scan"
+	"math/rand/v2"
 	"testing"
 )
 
@@ -56,6 +58,24 @@ func runTestFilterNil(t *testing.T, filterNil func(*uintptr, int32) int32) {
 	t.Run("Multi", func(t *testing.T) {
 		testFilterNil(t, []uintptr{1, 5, 5, 0, 0, 0, 12, 0, 121, 5, 0}, []uintptr{1, 5, 5, 12, 121, 5}, filterNil)
 	})
+	// Random buffers, long enough to exercise vectorized
+	// implementations, including their block and chunk boundaries.
+	rnd := rand.New(rand.NewPCG(42, 42))
+	for _, n := range []int{7, 8, 9, 16, 17, 100, 1023, 1024, 1025, 1500} {
+		for _, nilPct := range []int{0, 10, 50, 100} {
+			t.Run(fmt.Sprintf("random/n=%d/nil=%d", n, nilPct), func(t *testing.T) {
+				buf := make([]uintptr, n)
+				var want []uintptr
+				for i := range buf {
+					if rnd.IntN(100) >= nilPct {
+						buf[i] = uintptr(i + 1)
+						want = append(want, buf[i])
+					}
+				}
+				testFilterNil(t, buf, want, filterNil)
+			})
+		}
+	}
 }
 
 func testFilterNil(t *testing.T, buf, want []uintptr, filterNil func(*uintptr, int32) int32) {
