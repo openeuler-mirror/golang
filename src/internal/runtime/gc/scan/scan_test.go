@@ -12,7 +12,9 @@ import (
 	"internal/runtime/gc/scan"
 	"math/bits"
 	"math/rand/v2"
+	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"unsafe"
@@ -90,6 +92,10 @@ func testScanSpanPacked(t *testing.T, scanF scanFunc) {
 	}
 }
 
+func TestScanSpanPackedSparseEmu(t *testing.T) {
+	testScanSpanPacked(t, scan.ScanSpanPackedSparseEmu)
+}
+
 func testObjs(t *testing.T, f func(t *testing.T, sizeClass int, objMask *gc.ObjMask)) {
 	for sizeClass := range gc.NumSizeClasses {
 		if sizeClass == 0 {
@@ -128,6 +134,30 @@ func BenchmarkScanSpanPacked(b *testing.B) {
 
 func benchmarkCacheSizes(b *testing.B, fn func(b *testing.B, heapPages int)) {
 	cacheSizes := dataCacheSizes()
+	if len(cacheSizes) == 0 {
+		// Cache size detection is unavailable on this platform (e.g.
+		// arm64 linux). Fall back to Kunpeng 950 (HIP12) cache sizes:
+		// L1d 64 KiB, L2 1 MiB (both per-core private), L3 ~23 MiB.
+		cacheSizes = []uintptr{64 << 10, 1 << 20, 23 << 20}
+	}
+	// The "ram" level sizes the working set at 1.5x the last cache level,
+	// which can still be cache-resident on CPUs with large distributed
+	// last-level caches (KP950: 24 x 23 MiB shared). SCANBENCH_EXTRA_MB
+	// appends an extra pseudo cache level so the ram level lands in DRAM
+	// for real (e.g. SCANBENCH_EXTRA_MB=1400 -> ram level ~2.1 GiB).
+	if v := os.Getenv("SCANBENCH_EXTRA_MB"); v != "" {
+		mb, err := strconv.Atoi(v)
+		last := cacheSizes[len(cacheSizes)-1]
+		switch {
+		case err != nil || mb <= 0:
+			b.Fatalf("invalid SCANBENCH_EXTRA_MB=%q: want a positive number of MiB", v)
+		case uint64(mb) > uint64(^uintptr(0)>>20):
+			b.Fatalf("SCANBENCH_EXTRA_MB=%d is too large for this platform", mb)
+		case uintptr(mb)<<20 <= last:
+			b.Fatalf("SCANBENCH_EXTRA_MB=%d must be larger than the last cache level (%d MiB)", mb, last>>20)
+		}
+		cacheSizes = append(cacheSizes, uintptr(mb)<<20)
+	}
 	b.Run("cache=tiny/pages=1", func(b *testing.B) {
 		fn(b, 1)
 	})
@@ -236,6 +266,7 @@ func benchmarkScanSpanPacked(b *testing.B, nPages int, sizeClass int) {
 		avgBytes := int64(greyClusters) * int64(cpu.CacheLineSize) / int64(nMaskSets)
 
 		b.Run(fmt.Sprintf("pct=%d", int(100*frac)), func(b *testing.B) {
+			mode := scan.SelectSpanScan(uintptr(sizeClass), nMarks, int(nObj))
 			b.Run("impl=Reference", func(b *testing.B) {
 				b.SetBytes(avgBytes)
 				for i := range b.N {
@@ -250,6 +281,26 @@ func benchmarkScanSpanPacked(b *testing.B, nPages int, sizeClass int) {
 					page := pageOrder[i%len(pageOrder)]
 					objMarks := &objMarksSet[i%nMaskSets]
 					scan.ScanSpanPackedGo(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], objMarks, uintptr(sizeClass), &ptrs[page])
+				}
+			})
+			b.Run("impl=Sparse", func(b *testing.B) {
+				b.SetBytes(avgBytes)
+				for i := range b.N {
+					page := pageOrder[i%len(pageOrder)]
+					objMarks := &objMarksSet[i%nMaskSets]
+					scan.ScanSpanPackedSparseEmu(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], objMarks, uintptr(sizeClass), &ptrs[page])
+				}
+			})
+			b.Run("impl=Routed", func(b *testing.B) {
+				b.SetBytes(avgBytes)
+				for i := range b.N {
+					page := pageOrder[i%len(pageOrder)]
+					objMarks := &objMarksSet[i%nMaskSets]
+					if mode == scan.SpanScanScalar {
+						scan.ScanSpanPackedSparseEmu(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], objMarks, uintptr(sizeClass), &ptrs[page])
+					} else {
+						scan.ScanSpanPacked(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], objMarks, uintptr(sizeClass), &ptrs[page])
+					}
 				}
 			})
 			if scan.HasFastScanSpanPacked() {

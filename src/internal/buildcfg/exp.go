@@ -165,6 +165,10 @@ func ParseGOEXPERIMENT(goos, goarch, goexp string) (*ExperimentFlags, error) {
 	if goarch != "arm64" {
 		flags.MemEqualOpt = false
 	}
+	// GreenTeaRoute is only supported on arm64.
+	if goarch != "arm64" {
+		flags.GreenTeaRoute = false
+	}
 	// The size-specialized allocators in runtime/malloc_generated.go are
 	// generated against the tiny block size in runtime/_mkmalloc: each
 	// mallocgcTinySizeN zeroes exactly gc.TinySize bytes and reports the

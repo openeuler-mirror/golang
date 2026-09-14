@@ -900,7 +900,20 @@ func scanSpan(p objptr, gcw *gcWork) {
 	// Check if we have enough density to make a dartboard scan
 	// worthwhile. If not, just do what scanobject does, but
 	// localized to the span, using the dartboard.
-	if !scan.HasFastScanSpanPacked() || objsMarked < int(nelems/8) {
+	if goexperiment.GreenTeaRoute {
+		scanMode := scan.SelectSpanScan(uintptr(spanclass.sizeclass()), objsMarked, int(nelems))
+		if scanMode == scan.SpanScanScalar {
+			if debug.gctrace > 1 {
+				gcw.stats[spanclass.sizeclass()].spansSparseScanned++
+				gcw.stats[spanclass.sizeclass()].spanObjsSparseScanned += uint64(objsMarked)
+			}
+			scanObjectsSmall(spanBase, elemsize, nelems, gcw, &toScan)
+			return
+		}
+		if scanMode == scan.SpanScanNEON && debug.gctrace > 1 {
+			gcw.stats[spanclass.sizeclass()].recordNEONScan(objsMarked)
+		}
+	} else if !scan.HasFastScanSpanPacked() || objsMarked < int(nelems/8) {
 		if debug.gctrace > 1 {
 			gcw.stats[spanclass.sizeclass()].spansSparseScanned++
 			gcw.stats[spanclass.sizeclass()].spanObjsSparseScanned += uint64(objsMarked)
@@ -1160,6 +1173,9 @@ func spanPtrMaskUnsafe(spanBase uintptr) *gc.PtrMask {
 }
 
 type sizeClassScanStats struct {
+	// neonScanStats is empty without GOEXPERIMENT=greentearoute. It comes
+	// first so that the empty form adds no trailing padding.
+	neonScanStats
 	spansDenseScanned     uint64 // Spans scanned with ScanSpanPacked.
 	spanObjsDenseScanned  uint64 // Objects scanned with ScanSpanPacked.
 	spansSparseScanned    uint64 // Spans scanned with scanObjectsSmall.
@@ -1178,6 +1194,7 @@ func dumpScanStats() {
 		spansSparseScanned    uint64
 		spanObjsSparseScanned uint64
 		sparseObjsScanned     uint64
+		neon                  neonScanStats
 	)
 	for _, stats := range memstats.lastScanStats {
 		spansDenseScanned += stats.spansDenseScanned
@@ -1185,11 +1202,17 @@ func dumpScanStats() {
 		spansSparseScanned += stats.spansSparseScanned
 		spanObjsSparseScanned += stats.spanObjsSparseScanned
 		sparseObjsScanned += stats.sparseObjsScanned
+		neon.addNEONStats(stats.neonScanStats)
 	}
 	totalObjs := sparseObjsScanned + spanObjsSparseScanned + spanObjsDenseScanned
 	totalSpans := spansSparseScanned + spansDenseScanned
 	print("scan: total ", sparseObjsScanned, "+", spanObjsSparseScanned, "+", spanObjsDenseScanned, "=", totalObjs, " objs")
-	print(", ", spansSparseScanned, "+", spansDenseScanned, "=", totalSpans, " spans\n")
+	if goexperiment.GreenTeaRoute {
+		print(", ", spansSparseScanned, "+", spansDenseScanned, "=", totalSpans, " spans")
+		neon.printNEONStats()
+	} else {
+		print(", ", spansSparseScanned, "+", spansDenseScanned, "=", totalSpans, " spans\n")
+	}
 	for i, stats := range memstats.lastScanStats {
 		if stats == (sizeClassScanStats{}) {
 			continue
@@ -1202,7 +1225,12 @@ func dumpScanStats() {
 			print("scan: class ", gc.SizeClassToSize[i], "B ")
 		}
 		print(stats.sparseObjsScanned, "+", stats.spanObjsSparseScanned, "+", stats.spanObjsDenseScanned, "=", totalObjs, " objs")
-		print(", ", stats.spansSparseScanned, "+", stats.spansDenseScanned, "=", totalSpans, " spans\n")
+		if goexperiment.GreenTeaRoute {
+			print(", ", stats.spansSparseScanned, "+", stats.spansDenseScanned, "=", totalSpans, " spans")
+			stats.printNEONStats()
+		} else {
+			print(", ", stats.spansSparseScanned, "+", stats.spansDenseScanned, "=", totalSpans, " spans\n")
+		}
 	}
 }
 
@@ -1213,6 +1241,7 @@ func (w *gcWork) flushScanStats(dst *[gc.NumSizeClasses]sizeClassScanStats) {
 		dst[i].spansSparseScanned += w.stats[i].spansSparseScanned
 		dst[i].spanObjsSparseScanned += w.stats[i].spanObjsSparseScanned
 		dst[i].sparseObjsScanned += w.stats[i].sparseObjsScanned
+		dst[i].addNEONStats(w.stats[i].neonScanStats)
 	}
 	clear(w.stats[:])
 }

@@ -188,4 +188,9 @@ type Flags struct {
 	// GreenTea16B enables the Green Tea sparse-scan collect pass
 	// specialized for 16-byte objects. Off by default.
 	GreenTea16B bool
+
+	// GreenTeaRoute routes Green Tea span scans on arm64 between the
+	// scalar loop and the NEON kernel by size class and marked-object
+	// density. arm64 only, off by default (scalar only).
+	GreenTeaRoute bool
 }

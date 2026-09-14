@@ -7,6 +7,7 @@
 package scan
 
 import (
+	"internal/goexperiment"
 	"internal/runtime/gc"
 	"unsafe"
 )
@@ -16,7 +17,7 @@ func ScanSpanPacked(mem unsafe.Pointer, bufp *uintptr, objMarks *gc.ObjMask, siz
 }
 
 func HasFastScanSpanPacked() bool {
-	return true
+	return goexperiment.GreenTeaRoute
 }
 
 // -- NEON --
