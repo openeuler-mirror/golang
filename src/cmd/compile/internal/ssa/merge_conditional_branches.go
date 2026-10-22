@@ -7,6 +7,7 @@ package ssa
 import (
 	"cmd/compile/internal/base"
 	"cmd/compile/internal/types"
+	"fmt"
 )
 
 const (
@@ -60,6 +61,9 @@ func mergeConditionalBranches(f *Func) {
 	if !base.Flag.CcmpGen || f.Config.arch != "arm64" {
 		return
 	}
+	if f.pass != nil && f.pass.debug > 1 {
+		fmt.Printf("ccmp: processing function %s\n", f.Name)
+	}
 
 	// We iterate in postorder to ensure we process inner conditional blocks before
 	// their outer counterparts. This is crucial because:
@@ -70,6 +74,7 @@ func mergeConditionalBranches(f *Func) {
 	// yet-to-be-processed outer structures.
 	blocks := f.postorder()
 
+	appliedCount := 0
 	for _, block := range blocks {
 		// outerSuccIndex: index of the outedge from if1 to if2
 		// innerSuccIndex: index of the outedge from if2 to b2
@@ -77,6 +82,15 @@ func mergeConditionalBranches(f *Func) {
 
 		if outerSuccIndex != InvalidIndex && innerSuccIndex != InvalidIndex {
 			transformNestedIfPattern(block, outerSuccIndex, innerSuccIndex)
+			appliedCount++
+			if f.pass != nil && f.pass.debug > 1 {
+				fmt.Printf("ccmp: merged nested conditional branches in block b%d (succ %d/%d)\n", block.ID, outerSuccIndex, innerSuccIndex)
+			}
+		}
+	}
+	if f.pass != nil {
+		if f.pass.debug > 0 && appliedCount > 0 || f.pass.debug > 1 {
+			fmt.Printf("ccmp: completed optimization for function %s, applied %d conditional comparison merges\n", f.Name, appliedCount)
 		}
 	}
 }
