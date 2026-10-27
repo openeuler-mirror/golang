@@ -247,3 +247,22 @@ func TestPageShift14Platforms(t *testing.T) {
 		}
 	}
 }
+
+func TestPageShift14NEONRoute(t *testing.T) {
+	for _, exp := range []string{
+		"pageshift14,greentearoute", "greentearoute,pageshift14",
+		"pageshift14,greentearoute,greentea16b",
+	} {
+		flags, err := ParseGOEXPERIMENT("linux", "arm64", exp)
+		if err != nil {
+			t.Fatalf("%s: %v", exp, err)
+		}
+		if !flags.PageShift14 || !flags.GreenTeaRoute || !flags.GreenTeaGC {
+			t.Fatalf("%s: route was not kept enabled: %+v", exp, flags.Flags)
+		}
+	}
+	flags, err := ParseGOEXPERIMENT("linux", "amd64", "pageshift14,greentearoute")
+	if err != nil || flags.PageShift14 || flags.GreenTeaRoute {
+		t.Fatalf("amd64: flags=%+v err=%v", flags, err)
+	}
+}

@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build arm64 && !goexperiment.pageshift14
+//go:build arm64
 
 package scan_test
 
@@ -20,53 +20,53 @@ func TestSelectSpanScan(t *testing.T) {
 	if !goexperiment.GreenTeaRoute {
 		t.Skip("routing requires GOEXPERIMENT=greentearoute")
 	}
-	at16 := 3
+	// at is the lowest marked count out of 100 objects that selects NEON,
+	// on 8 KiB pages and with GOEXPERIMENT=pageshift14.
+	at16, at16K16 := 3, 6
 	if goexperiment.GreenTea16B {
-		at16 = 8
+		at16, at16K16 = 8, 9
 	}
-	tests := []struct {
+	boundaries := []struct {
+		name      string
+		sizeClass uintptr
+		at, at16K int
+	}{
+		{"16B", 2, at16, at16K16},
+		{"24B", 3, 7, 12},
+		{"32B", 4, 4, 10},
+		{"48B", 5, 18, 22},
+		{"64B", 6, 11, 15},
+		{"80B", 7, 35, 35},
+		{"96B", 8, 38, 39},
+		{"112B", 9, 45, 43},
+		{"128B", 10, 49, 44},
+		{"208B", 15, 61, 54},
+		{"240B", 17, 61, 55},
+		{"320B", 20, 54, 55},
+		{"416B", 23, 56, 56},
+		{"480B", 25, 46, 47},
+	}
+	type test struct {
 		name      string
 		sizeClass uintptr
 		marked    int
 		nelems    int
 		want      scan.SpanScanMode
-	}{
-		{"16B-below-scalar-boundary", 2, at16 - 1, 100, scan.SpanScanScalar},
-		{"16B-neon", 2, at16, 100, scan.SpanScanNEON},
-		{"16B-neon-at-full-density", 2, 100, 100, scan.SpanScanNEON},
-		{"24B-below-scalar-boundary", 3, 6, 100, scan.SpanScanScalar},
-		{"24B-neon", 3, 7, 100, scan.SpanScanNEON},
-		{"24B-neon-at-full-density", 3, 100, 100, scan.SpanScanNEON},
-		{"32B-below-scalar-boundary", 4, 3, 100, scan.SpanScanScalar},
-		{"32B-neon", 4, 4, 100, scan.SpanScanNEON},
-		{"32B-neon-at-full-density", 4, 100, 100, scan.SpanScanNEON},
-		{"48B-below-scalar-boundary", 5, 17, 100, scan.SpanScanScalar},
-		{"48B-neon", 5, 18, 100, scan.SpanScanNEON},
-		{"64B-below-scalar-boundary", 6, 10, 100, scan.SpanScanScalar},
-		{"64B-neon", 6, 11, 100, scan.SpanScanNEON},
-		{"64B-neon-at-full-density", 6, 100, 100, scan.SpanScanNEON},
-		{"80B-below-scalar-boundary", 7, 34, 100, scan.SpanScanScalar},
-		{"80B-neon", 7, 35, 100, scan.SpanScanNEON},
-		{"96B-below-scalar-boundary", 8, 37, 100, scan.SpanScanScalar},
-		{"96B-neon", 8, 38, 100, scan.SpanScanNEON},
-		{"112B-below-scalar-boundary", 9, 44, 100, scan.SpanScanScalar},
-		{"112B-neon", 9, 45, 100, scan.SpanScanNEON},
-		{"128B-below-scalar-boundary", 10, 48, 100, scan.SpanScanScalar},
-		{"128B-neon", 10, 49, 100, scan.SpanScanNEON},
-		{"208B-below-scalar-boundary", 15, 60, 100, scan.SpanScanScalar},
-		{"208B-neon", 15, 61, 100, scan.SpanScanNEON},
-		{"240B-below-scalar-boundary", 17, 60, 100, scan.SpanScanScalar},
-		{"240B-neon", 17, 61, 100, scan.SpanScanNEON},
-		{"320B-below-scalar-boundary", 20, 53, 100, scan.SpanScanScalar},
-		{"320B-neon", 20, 54, 100, scan.SpanScanNEON},
-		{"416B-below-scalar-boundary", 23, 55, 100, scan.SpanScanScalar},
-		{"416B-neon", 23, 56, 100, scan.SpanScanNEON},
-		{"480B-below-scalar-boundary", 25, 45, 100, scan.SpanScanScalar},
-		{"480B-neon", 25, 46, 100, scan.SpanScanNEON},
-		{"480B-neon-at-full-density", 25, 100, 100, scan.SpanScanNEON},
-		{"8B-not-inline", 1, 100, 100, scan.SpanScanScalar},
-		{"512B-not-inline", 26, 100, 100, scan.SpanScanScalar},
 	}
+	var tests []test
+	for _, b := range boundaries {
+		at := b.at
+		if goexperiment.PageShift14 {
+			at = b.at16K
+		}
+		tests = append(tests,
+			test{b.name + "-below-scalar-boundary", b.sizeClass, at - 1, 100, scan.SpanScanScalar},
+			test{b.name + "-neon", b.sizeClass, at, 100, scan.SpanScanNEON},
+			test{b.name + "-neon-at-full-density", b.sizeClass, 100, 100, scan.SpanScanNEON})
+	}
+	tests = append(tests,
+		test{"8B-not-inline", 1, 100, 100, scan.SpanScanScalar},
+		test{"512B-not-routed", 26, 100, 100, scan.SpanScanScalar})
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := scan.SelectSpanScan(tt.sizeClass, tt.marked, tt.nelems); got != tt.want {

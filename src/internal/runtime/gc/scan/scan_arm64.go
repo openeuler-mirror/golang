@@ -20,14 +20,9 @@ func HasFastScanSpanPacked() bool {
 	return goexperiment.GreenTeaRoute
 }
 
-// -- NEON --
-
-// Go's arm64 port already requires NEON (AdvSIMD), so unlike amd64,
-// there is no feature check.
-
-func ScanSpanPackedNEON(mem unsafe.Pointer, bufp *uintptr, objMarks *gc.ObjMask, sizeClass uintptr, ptrMask *gc.PtrMask) (count int32) {
-	return FilterNilNEON(bufp, scanSpanPackedNEON(mem, bufp, objMarks, sizeClass, ptrMask))
-}
-
-//go:noescape
-func scanSpanPackedNEON(mem unsafe.Pointer, bufp *uintptr, objMarks *gc.ObjMask, sizeClass uintptr, ptrMask *gc.PtrMask) (count int32)
+// gcExpandersNEON is the PCs of expander functions. These cannot be called
+// directly as they don't follow the Go ABI, but you can use this to check if a
+// given expander PC is 0.
+//
+// It is defined in assembly.
+var gcExpandersNEON [len(gc.SizeClassToSize)]uintptr
