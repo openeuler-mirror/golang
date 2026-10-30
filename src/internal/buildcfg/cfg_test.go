@@ -266,3 +266,21 @@ func TestPageShift14NEONRoute(t *testing.T) {
 		t.Fatalf("amd64: flags=%+v err=%v", flags, err)
 	}
 }
+
+func TestArm64PageShiftAndPrefetch(t *testing.T) {
+	for _, arch := range []string{"arm64", "amd64", "386", "ppc64le"} {
+		for _, exp := range []string{"", "pageshift14", "greenteaprefetch", "pageshift14,greenteaprefetch"} {
+			flags, err := ParseGOEXPERIMENT("linux", arch, exp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if arch == "arm64" {
+				want = exp
+			}
+			if got := flags.String(); got != want {
+				t.Errorf("ParseGOEXPERIMENT(linux, %s, %q) = %q, want %q", arch, exp, got, want)
+			}
+		}
+	}
+}

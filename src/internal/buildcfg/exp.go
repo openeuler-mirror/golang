@@ -151,10 +151,11 @@ func ParseGOEXPERIMENT(goos, goarch, goexp string) (*ExperimentFlags, error) {
 	if flags.RegabiArgs && !flags.RegabiWrappers {
 		return nil, fmt.Errorf("GOEXPERIMENT regabiargs requires regabiwrappers")
 	}
-	// pageshift14 only applies to arm64 targets, including when it is
-	// enabled by default in a cross-compiling toolchain.
+	// These experiments only apply to arm64 targets, including when they
+	// are enabled by default in a cross-compiling toolchain.
 	if goarch != "arm64" {
 		flags.PageShift14 = false
+		flags.GreenTeaPrefetch = false
 	}
 	// Windows and iOS use 4 MiB heap arenas, smaller than the 8 MiB page
 	// allocator chunks under pageshift14.

@@ -308,6 +308,11 @@ func tryDeferToSpanScan(p uintptr, gcw *gcWork) bool {
 
 	// Queue up the pointer (as a representative for its span).
 	if q.tryAcquire() {
+		if goexperiment.GreenTeaPrefetch {
+			// The object is scanned when the span is dequeued; start
+			// loading it now, while its address is at hand.
+			sys.Prefetch(base + uintptr(objIndex)*uintptr(gc.SizeClassToSize[q.class.sizeclass()]))
+		}
 		if gcw.spanq.put(makeObjPtr(base, objIndex)) {
 			if gcphase == _GCmark {
 				// This is intentionally racy; the bit set here might get
@@ -853,6 +858,9 @@ func (p objptr) objIndex() uint16 {
 // scanSpan scans objects indicated marks&^scans and then scans those objects,
 // queuing the resulting pointers into gcw.
 func scanSpan(p objptr, gcw *gcWork) {
+	if goexperiment.GreenTeaPrefetch {
+		gcw.spanq.prefetchNext()
+	}
 	spanBase := p.spanBase()
 	imb := spanInlineMarkBitsFromBase(spanBase)
 	spanclass := imb.class
@@ -1337,6 +1345,17 @@ func scanObject(b uintptr, gcw *gcWork) {
 		// now that we can skip scalar portions pretty efficiently?
 		scanSize = addr - b + goarch.PtrSize
 
+		// Prefetch the inline mark bits that tryDeferToSpanScan reads
+		// for the word scanObjectPrefetchWords ahead, whether or not
+		// it is a pointer; prefetching an unmapped address is harmless.
+		if a := addr + scanObjectPrefetchWords*goarch.PtrSize; goexperiment.GreenTeaPrefetch && a < b+n {
+			end := alignDown(*(*uintptr)(unsafe.Pointer(a)), gc.PageSize) + gc.PageSize
+			sys.Prefetch(end - 64)
+			if spanTailMarksBytes > 64 {
+				sys.Prefetch(end - 128)
+			}
+		}
+
 		// Work here is duplicated in scanblock and above.
 		// If you make changes here, make changes there too.
 		obj := *(*uintptr)(unsafe.Pointer(addr))
@@ -1364,5 +1383,42 @@ func scanObject(b uintptr, gcw *gcWork) {
 	gcw.heapScanWork += int64(scanSize)
 	if debug.gctrace > 1 {
 		gcw.stats[s.spanclass.sizeclass()].sparseObjsScanned++
+	}
+}
+
+// scanObjectPrefetchWords is how many words ahead scanObject prefetches
+// the inline mark bits of a pointer target.
+const scanObjectPrefetchWords = 8
+
+// The arm64 prefetches cover these bytes at the end of a span in 64-byte
+// lines: the pointer mask and inline mark bits (256 with 8 KiB pages, 512
+// with 16 KiB pages), and the mark bits alone (64 and 128).
+const (
+	spanTailBytes      = unsafe.Sizeof(spanInlineMarkBits{}) + gc.PageSize/goarch.PtrSize/8
+	spanTailMarksBytes = unsafe.Sizeof(spanInlineMarkBits{}) - unsafe.Offsetof(spanInlineMarkBits{}.marks)
+)
+
+// When prefetching is enabled, the span tail must fit in the prefetched lines.
+const (
+	_ = 512 - goexperiment.GreenTeaPrefetchInt*spanTailBytes
+	_ = 128 - goexperiment.GreenTeaPrefetchInt*spanTailMarksBytes
+)
+
+// prefetchNext prefetches the inline mark bits and pointer mask at the end
+// of the next span in the local queue, which scanSpan reads first.
+func (q *spanQueue) prefetchNext() {
+	if q.tail == q.head {
+		return
+	}
+	end := q.ring[q.head%uint32(len(q.ring))].spanBase() + gc.PageSize
+	sys.Prefetch(end - 64)
+	sys.Prefetch(end - 128)
+	sys.Prefetch(end - 192)
+	sys.Prefetch(end - 256)
+	if spanTailBytes > 256 {
+		sys.Prefetch(end - 320)
+		sys.Prefetch(end - 384)
+		sys.Prefetch(end - 448)
+		sys.Prefetch(end - 512)
 	}
 }

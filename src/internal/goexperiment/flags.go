@@ -193,4 +193,8 @@ type Flags struct {
 	// scalar loop and the NEON kernel by size class and marked-object
 	// density. arm64 only, off by default (scalar only).
 	GreenTeaRoute bool
+
+	// GreenTeaPrefetch prefetches the next objects and span metadata
+	// that Green Tea marking reads on arm64. Off by default.
+	GreenTeaPrefetch bool
 }
