@@ -796,6 +796,18 @@
 	&& disjoint(p5, t5.Size(), p4, t4.Size())
 	=> x
 
+
+// Load bool as uint8, converting to CvtBoolToUint8 for prove pass
+(Load <typ.UInt8> p1 (Store {typ.Bool} p2 x _))
+	&& isEnableAggressiveProve()
+	&& isSamePtr(p1, p2)
+	=> (CvtBoolToUint8 x)
+
+(Load <typ.UInt8> (NilCheck p1 st:(Store {typ.Bool} p2 x _)) st)
+	&& isEnableAggressiveProve()
+	&& isSamePtr(p1, p2)
+	=> (CvtBoolToUint8 x)
+
 // Pass constants through math.Float{32,64}bits and math.Float{32,64}frombits
 (Load <t1> p1 (Store {t2} p2 (Const64  [x]) _)) && isSamePtr(p1,p2) && t2.Size() == 8 && is64BitFloat(t1) && !math.IsNaN(math.Float64frombits(uint64(x))) => (Const64F [math.Float64frombits(uint64(x))])
 (Load <t1> p1 (Store {t2} p2 (Const32  [x]) _)) && isSamePtr(p1,p2) && t2.Size() == 4 && is32BitFloat(t1) && !math.IsNaN(float64(math.Float32frombits(uint32(x)))) => (Const32F [math.Float32frombits(uint32(x))])
@@ -2249,6 +2261,32 @@
   && clobber(sbts)
   && clobber(key)
 => (StaticLECall {f} [argsize] dict_ (StringMake <typ.String> ptr len) mem)
+
+// []byte(string(b)): if the string only feeds stringtoslicebyte and memory
+// is unchanged in between, copy directly from b. An escaping result becomes
+// a single makeslicecopy; with a stack buffer stringtoslicebyte reads b.
+(StaticLECall {f} [argsize] (ConstNil) s:(SelectN [0] sbts:(StaticLECall {g} _ ptr len mem)) m:(SelectN [1] sbts))
+  && isSameCall(f, "runtime.stringtoslicebyte")
+  && isSameCall(g, "runtime.slicebytetostring")
+  && s.Uses == 1
+  && sbts.Uses == 2
+  && bytesStringBytesOpt()
+  && resetCopy(m, mem)
+  && clobber(sbts)
+  && clobber(s)
+  && bytesStringBytesNote(v, sbts, "escaping result, one makeslicecopy from b")
+=> bytesStringBytesCopy(v, ptr, len, mem)
+(StaticLECall {f} [argsize] buf s:(SelectN [0] sbts:(StaticLECall {g} _ ptr len mem)) m:(SelectN [1] sbts))
+  && isSameCall(f, "runtime.stringtoslicebyte")
+  && isSameCall(g, "runtime.slicebytetostring")
+  && s.Uses == 1
+  && sbts.Uses == 2
+  && bytesStringBytesOpt()
+  && resetCopy(m, mem)
+  && clobber(sbts)
+  && clobber(s)
+  && bytesStringBytesNote(v, sbts, "stack buffer, stringtoslicebyte reads b")
+=> (StaticLECall {f} [argsize] buf (StringMake <typ.String> ptr len) mem)
 
 // Transform some CondSelect into math operations.
 // if b { x++ } => x += b // but not on arm64 because it has CSINC

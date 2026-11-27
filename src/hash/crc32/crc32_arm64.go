@@ -8,9 +8,13 @@
 
 package crc32
 
-import "internal/cpu"
+import (
+	"internal/cpu"
+	"internal/goexperiment"
+)
 
 func castagnoliUpdate(crc uint32, p []byte) uint32
+func castagnoliUpdateBlocks(crc uint32, p []byte) uint32
 func ieeeUpdate(crc uint32, p []byte) uint32
 
 func archAvailableCastagnoli() bool {
@@ -28,7 +32,13 @@ func archUpdateCastagnoli(crc uint32, p []byte) uint32 {
 		panic("arch-specific crc32 instruction for Castagnoli not available")
 	}
 
-	return ^castagnoliUpdate(^crc, p)
+	crc = ^crc
+	if goexperiment.Crc32cOpt && len(p) >= 1024 {
+		n := len(p) &^ 1023
+		crc = castagnoliUpdateBlocks(crc, p[:n])
+		p = p[n:]
+	}
+	return ^castagnoliUpdate(crc, p)
 }
 
 func archAvailableIEEE() bool {

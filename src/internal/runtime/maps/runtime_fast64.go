@@ -6,6 +6,7 @@ package maps
 
 import (
 	"internal/abi"
+	"internal/goexperiment"
 	"internal/race"
 	"internal/runtime/sys"
 	"unsafe"
@@ -46,8 +47,14 @@ func runtime_mapaccess1_fast64(typ *abi.MapType, m *Map, key uint64) unsafe.Poin
 		return unsafe.Pointer(&zeroVal[0])
 	}
 
-	k := key
-	hash := typ.Hasher(abi.NoEscape(unsafe.Pointer(&k)), m.seed)
+	var k uint64
+	var hash uintptr
+	if goexperiment.RevertCopyHashKeys {
+		hash = typ.Hasher(abi.NoEscape(unsafe.Pointer(&key)), m.seed)
+	} else {
+		k = key
+		hash = typ.Hasher(abi.NoEscape(unsafe.Pointer(&k)), m.seed)
+	}
 
 	// Select table.
 	idx := m.directoryIndex(hash)
@@ -116,8 +123,14 @@ func runtime_mapaccess2_fast64(typ *abi.MapType, m *Map, key uint64) (unsafe.Poi
 		return unsafe.Pointer(&zeroVal[0]), false
 	}
 
-	k := key
-	hash := typ.Hasher(abi.NoEscape(unsafe.Pointer(&k)), m.seed)
+	var k uint64
+	var hash uintptr
+	if goexperiment.RevertCopyHashKeys {
+		hash = typ.Hasher(abi.NoEscape(unsafe.Pointer(&key)), m.seed)
+	} else {
+		k = key
+		hash = typ.Hasher(abi.NoEscape(unsafe.Pointer(&k)), m.seed)
+	}
 
 	// Select table.
 	idx := m.directoryIndex(hash)
@@ -206,8 +219,14 @@ func runtime_mapassign_fast64(typ *abi.MapType, m *Map, key uint64) unsafe.Point
 		fatal("concurrent map writes")
 	}
 
-	k := key
-	hash := typ.Hasher(abi.NoEscape(unsafe.Pointer(&k)), m.seed)
+	var k uint64
+	var hash uintptr
+	if goexperiment.RevertCopyHashKeys {
+		hash = typ.Hasher(abi.NoEscape(unsafe.Pointer(&key)), m.seed)
+	} else {
+		k = key
+		hash = typ.Hasher(abi.NoEscape(unsafe.Pointer(&k)), m.seed)
+	}
 
 	// Set writing after calling Hasher, since Hasher may panic, in which
 	// case we have not actually done a write.
@@ -384,8 +403,14 @@ func runtime_mapassign_fast64ptr(typ *abi.MapType, m *Map, key unsafe.Pointer) u
 		fatal("concurrent map writes")
 	}
 
-	k := key
-	hash := typ.Hasher(abi.NoEscape(unsafe.Pointer(&k)), m.seed)
+	var k unsafe.Pointer
+	var hash uintptr
+	if goexperiment.RevertCopyHashKeys {
+		hash = typ.Hasher(abi.NoEscape(unsafe.Pointer(&key)), m.seed)
+	} else {
+		k = key
+		hash = typ.Hasher(abi.NoEscape(unsafe.Pointer(&k)), m.seed)
+	}
 
 	// Set writing after calling Hasher, since Hasher may panic, in which
 	// case we have not actually done a write.

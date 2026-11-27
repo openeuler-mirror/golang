@@ -679,11 +679,12 @@ var depsRules = `
 
 	# Profiling
 	internal/runtime/pprof/label, runtime, context < internal/runtime/pprof;
-	FMT, compress/gzip, encoding/binary, sort, text/tabwriter, internal/runtime/pprof, internal/runtime/pprof/label
-	< runtime/pprof;
 
 	OS, compress/gzip, internal/lazyregexp
 	< internal/profile;
+
+	FMT, compress/gzip, encoding/binary, sort, text/tabwriter, internal/runtime/pprof, internal/runtime/pprof/label, internal/profile
+	< runtime/pprof;
 
 	html, internal/profile, net/http, runtime/pprof, runtime/trace
 	< net/http/pprof;

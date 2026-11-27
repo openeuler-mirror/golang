@@ -6,6 +6,7 @@ package base
 
 import (
 	"cmd/internal/cov/covcmd"
+	"cmd/internal/goobj"
 	"cmd/internal/telemetry/counter"
 	"encoding/json"
 	"flag"
@@ -98,6 +99,7 @@ type CmdFlags struct {
 	DwarfBASEntries    *bool        "help:\"use base address selection entries in DWARF\""                        // &Ctxt.UseBASEntries, set below
 	DwarfLocationLists *bool        "help:\"add location lists to DWARF in optimized mode\""                      // &Ctxt.Flag_locationlists, set below
 	Dynlink            *bool        "help:\"support references to Go symbols defined in other shared libraries\"" // &Ctxt.Flag_dynlink, set below
+	CcmpGen            bool         "help:\"enable ccmp code generation optimization\" flag:\"ccmp_gen\""
 	EmbedCfg           func(string) "help:\"read go:embed configuration from `file`\""
 	Env                func(string) "help:\"add `definition` of the form key=value to environment\""
 	GenDwarfInl        int          "help:\"generate DWARF inline info records\"" // 0=disabled, 1=funcs, 2=funcs+formals/locals
@@ -127,6 +129,10 @@ type CmdFlags struct {
 	WB                 bool         "help:\"enable write barrier\"" // TODO: remove
 	PgoProfile         string       "help:\"read profile or pre-process profile from `file`\""
 	ErrorURL           bool         "help:\"print explanatory URL with error message if applicable\""
+
+	AggressiveProve     bool "help:\"enable additional rules to prove more bound checks\""
+	BytesStringBytesOpt bool "help:\"let []byte(string(b)) copy directly from b, via makeslicecopy when it escapes\""
+	Base64Simd          bool "help:\"enable base64 SIMD optimization on arm64\""
 
 	// Configuration derived from flags; not a flag itself.
 	Cfg struct {
@@ -167,6 +173,8 @@ func ParseFlags() {
 	Flag.DwarfLocationLists = &Ctxt.Flag_locationlists
 	*Flag.DwarfLocationLists = true
 	Flag.Dynlink = &Ctxt.Flag_dynlink
+	Flag.Base64Simd = false
+	Flag.CcmpGen = false
 	Flag.EmbedCfg = readEmbedCfg
 	Flag.Env = addEnv
 	Flag.GenDwarfInl = 2
@@ -193,7 +201,12 @@ func ParseFlags() {
 
 	Debug.Checkptr = -1 // so we can tell whether it is set explicitly
 
+	Debug.AArch64LdSt = "none"
+
+	Debug.Go119UseJumpTables = 1 // allow to use jump tables by default
+
 	Flag.Cfg.ImportMap = make(map[string]string)
+	flag.BoolVar(&goobj.EnableMappingSymbols, "mappingsymbol", false, "generate mapping symbols for arm64")
 
 	objabi.AddVersionFlag() // -V
 	registerFlags()
@@ -287,6 +300,11 @@ func ParseFlags() {
 		VariableMakeHash = NewHashDebug("variablemake", Debug.VariableMakeHash, nil)
 	}
 
+	if goobj.EnableMappingSymbols && buildcfg.GOARCH != "arm64" {
+		// mapping symbols are arm64-only; keep the goobj file format
+		// identical to upstream on other architectures
+		goobj.EnableMappingSymbols = false
+	}
 	if Flag.MSan && !platform.MSanSupported(buildcfg.GOOS, buildcfg.GOARCH) {
 		log.Fatalf("%s/%s does not support -msan", buildcfg.GOOS, buildcfg.GOARCH)
 	}
@@ -305,6 +323,8 @@ func ParseFlags() {
 	Ctxt.Flag_shared = Ctxt.Flag_dynlink || Ctxt.Flag_shared
 	Ctxt.Flag_optimize = Flag.N == 0
 	Ctxt.Debugasm = int(Flag.S)
+	Ctxt.AArch64LdSt = Debug.AArch64LdSt
+	Ctxt.AArch64LdStLog = Debug.AArch64LdStLog
 	Ctxt.Flag_maymorestack = Debug.MayMoreStack
 	Ctxt.Flag_noRefName = Debug.NoRefName != 0
 
@@ -385,6 +405,10 @@ func ParseFlags() {
 	// https://golang.org/issue/67502
 	if buildcfg.GOOS == "plan9" && buildcfg.GOARCH == "386" {
 		Debug.AlignHot = 0
+	}
+
+	if buildcfg.GOARCH != "arm64" {
+		Flag.Base64Simd = false
 	}
 }
 

@@ -186,7 +186,7 @@ func gcinit() {
 	// Initialize GC pacer state.
 	// Use the environment variable GOGC for the initial gcPercent value.
 	// Use the environment variable GOMEMLIMIT for the initial memoryLimit value.
-	gcController.init(readGOGC(), readGOMEMLIMIT())
+	gcController.init(readGOGC(), readGOMEMLIMIT(), readGOGCRATIO())
 
 	// Set up the cleanup block ptr mask.
 	for i := range cleanupBlockPtrMask {
@@ -280,12 +280,12 @@ const (
 
 	// gcMarkWorkerFractionalMode indicates that a P is currently
 	// running the "fractional" mark worker. The fractional worker
-	// is necessary when GOMAXPROCS*gcBackgroundUtilization is not
+	// is necessary when GOMAXPROCS*gcController.gcRatio is not
 	// an integer and using only dedicated workers would result in
-	// utilization too far from the target of gcBackgroundUtilization.
+	// utilization too far from the target of gcController.gcRatio.
 	// The fractional worker should run until it is preempted and
 	// will be scheduled to pick up the fractional part of
-	// GOMAXPROCS*gcBackgroundUtilization.
+	// GOMAXPROCS*gcController.gcRatio.
 	gcMarkWorkerFractionalMode
 
 	// gcMarkWorkerIdleMode indicates that a P is running the mark
@@ -917,6 +917,23 @@ func gcStart(trigger gcTrigger) {
 
 	gcBgMarkPrepare() // Must happen before assists are enabled.
 	gcPrepareMarkRoots()
+
+	// Goroutine leak detection decides whether a blocked goroutine is still
+	// runnable by testing the mark bit of the synchronization object it is
+	// blocked on. The tinysize experiment raises the size under which noscan
+	// objects are combined into a shared tiny block, so such an object (a
+	// 16-byte sync.WaitGroup, say) can now come out of one, and the
+	// gcMarkTinyAllocs call below would blacken its whole block and make it
+	// look reachable, hiding a real leak. Retire the active blocks first so
+	// that this cycle marks them through ordinary reachability only.
+	if goexperiment.TinySize && work.goroutineLeak.enabled {
+		for _, pp := range allp {
+			if c := pp.mcache; c != nil {
+				c.tiny = 0
+				c.tinyoffset = 0
+			}
+		}
+	}
 
 	// Mark all active tinyalloc blocks. Since we're
 	// allocating from these, they need to be black like

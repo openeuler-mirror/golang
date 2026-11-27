@@ -146,6 +146,9 @@ func (enc *Encoding) Encode(dst, src []byte) {
 	if len(src) == 0 {
 		return
 	}
+	if base64SimdEnabled() {
+		dst, src = encodeSIMD(enc, dst, src)
+	}
 	// enc is a pointer receiver, so the use of enc.encode within the hot
 	// loop below means a nil check at every operation. Lift that nil check
 	// outside of the loop to speed up the encoder.
@@ -200,13 +203,6 @@ func (enc *Encoding) AppendEncode(dst, src []byte) []byte {
 	dst = slices.Grow(dst, n)
 	enc.Encode(dst[len(dst):][:n], src)
 	return dst[:len(dst)+n]
-}
-
-// EncodeToString returns the base64 encoding of src.
-func (enc *Encoding) EncodeToString(src []byte) string {
-	buf := make([]byte, enc.EncodedLen(len(src)))
-	enc.Encode(buf, src)
-	return string(buf)
 }
 
 type encoder struct {
@@ -518,6 +514,11 @@ func (d *decoder) Read(p []byte) (n int, err error) {
 func (enc *Encoding) Decode(dst, src []byte) (n int, err error) {
 	if len(src) == 0 {
 		return 0, nil
+	}
+	if base64SimdEnabled() && len(src) >= simdMinDecodeLen {
+		if n, done, err := decodeSIMD(enc, dst, src); done {
+			return n, err
+		}
 	}
 
 	// Lift the nil check outside of the loop. enc.decodeMap is directly

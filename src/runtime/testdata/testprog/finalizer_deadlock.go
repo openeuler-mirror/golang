@@ -7,6 +7,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"internal/goexperiment"
 	"os"
 	"runtime"
 	"runtime/pprof"
@@ -27,11 +28,18 @@ func FinalizerOrCleanupDeadlock(useCleanup bool) {
 		started <- struct{}{}
 		select {}
 	}
-	b := new([16]byte)
+	// tinyBlockSize is runtime.maxTinySize. The tiny allocator batches noscan
+	// objects smaller than that into a single allocation slot, and a finalizer
+	// or cleanup on a batched object may never run if a live object shares the
+	// slot (see the documentation of runtime.SetFinalizer). Give b the size of
+	// a whole block so that it always gets a slot of its own.
+	const tinyBlockSize = 16 * (1 + goexperiment.TinySizeInt) // runtime._TinySize
+
+	b := new([tinyBlockSize]byte)
 	if useCleanup {
 		runtime.AddCleanup(b, func(struct{}) { fn() }, struct{}{})
 	} else {
-		runtime.SetFinalizer(b, func(*[16]byte) { fn() })
+		runtime.SetFinalizer(b, func(*[tinyBlockSize]byte) { fn() })
 	}
 	b = nil
 

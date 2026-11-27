@@ -184,44 +184,98 @@ type Goarm64Features struct {
 	Version string
 	// Large Systems Extension
 	LSE bool
+	// NoLSE disables LSE atomics, forcing load-store exclusive loops.
+	NoLSE bool
 	// ARM v8.0 Cryptographic Extension. It includes the following features:
 	// * FEAT_AES, which includes the AESD and AESE instructions.
 	// * FEAT_PMULL, which includes the PMULL, PMULL2 instructions.
 	// * FEAT_SHA1, which includes the SHA1* instructions.
 	// * FEAT_SHA256, which includes the SHA256* instructions.
 	Crypto bool
+	Rcpc   bool
+	// IntrinsicMatchH2 makes internal/runtime/maps use the exact arm64
+	// ctrlGroupMatchH2, which reports no false positive matches. It is
+	// exposed to Go code as the arm64.intrinsicmatchh2 build tag.
+	IntrinsicMatchH2 bool
+	// RPRFM enables range prefetch
+	RPRFM bool
 }
 
 func (g Goarm64Features) String() string {
 	arm64Str := g.Version
-	if g.LSE {
+	if g.NoLSE {
+		arm64Str += ",nolse"
+	} else if g.LSE {
 		arm64Str += ",lse"
 	}
 	if g.Crypto {
 		arm64Str += ",crypto"
+	}
+	if g.Rcpc {
+		arm64Str += ",rcpc"
+	}
+	if g.IntrinsicMatchH2 {
+		arm64Str += ",intrinsicmatchh2"
+	}
+	if g.RPRFM {
+		arm64Str += ",rprfm"
 	}
 	return arm64Str
 }
 
 func ParseGoarm64(v string) (g Goarm64Features, e error) {
 	const (
-		lseOpt    = ",lse"
-		cryptoOpt = ",crypto"
+		lseOpt           = ",lse"
+		nolseOpt         = ",nolse"
+		cryptoOpt        = ",crypto"
+		rcpcOpt          = ",rcpc"
+		intrinsicMatchH2 = ",intrinsicmatchh2"
+		rprfmOpt         = ",rprfm"
 	)
 
 	g.LSE = false
+	g.NoLSE = false
 	g.Crypto = false
+	g.Rcpc = false
+	g.IntrinsicMatchH2 = false
+	g.RPRFM = false
 	// We allow any combination of suffixes, in any order
+	lseExplicitlySet := false
 	for {
 		if strings.HasSuffix(v, lseOpt) {
 			g.LSE = true
+			lseExplicitlySet = true
 			v = v[:len(v)-len(lseOpt)]
+			continue
+		}
+
+		if strings.HasSuffix(v, nolseOpt) {
+			g.NoLSE = true
+			v = v[:len(v)-len(nolseOpt)]
 			continue
 		}
 
 		if strings.HasSuffix(v, cryptoOpt) {
 			g.Crypto = true
 			v = v[:len(v)-len(cryptoOpt)]
+			continue
+		}
+
+		if strings.HasSuffix(v, rcpcOpt) {
+			g.Rcpc = true
+			v = v[:len(v)-len(rcpcOpt)]
+			continue
+		}
+
+		if strings.HasSuffix(v, intrinsicMatchH2) {
+			g.IntrinsicMatchH2 = true
+			v = v[:len(v)-len(intrinsicMatchH2)]
+			continue
+		}
+
+		if strings.HasSuffix(v, rprfmOpt) {
+			g.RPRFM = true
+			v = v[:len(v)-len(rprfmOpt)]
 			continue
 		}
 
@@ -237,9 +291,25 @@ func ParseGoarm64(v string) (g Goarm64Features, e error) {
 		// LSE extension is mandatory starting from 8.1
 		g.LSE = true
 	default:
-		e = fmt.Errorf("invalid GOARM64: must start with v8.{0-9} or v9.{0-5} and may optionally end in %q and/or %q",
-			lseOpt, cryptoOpt)
+		e = fmt.Errorf("invalid GOARM64: must start with v8.{0-9} or v9.{0-5} and may optionally end in %q, %q, %q, %q, %q and/or %q",
+			lseOpt, nolseOpt, cryptoOpt, rcpcOpt, intrinsicMatchH2, rprfmOpt)
 		g.Version = DefaultGOARM64
+	}
+
+	if lseExplicitlySet && g.NoLSE {
+		e = fmt.Errorf("invalid GOARM64: lse and nolse cannot both be set")
+		return
+	}
+
+	// RPRFM requires armv8.9 or later.
+	major := g.Version[1]
+	minor := g.Version[3]
+	// RPRFM (FEAT_RPRFM) is an Armv8.9 / Armv9.4 extension. Silently clear the
+	// flag on any lower GOARM64 version (v8.0-v8.8 and v9.0-v9.3) so the ,rprfm
+	// suffix is ignored rather than requesting the instruction below its
+	// documented v8.9 baseline.
+	if (major == '8' && minor < '9') || (major == '9' && minor < '4') {
+		g.RPRFM = false
 	}
 
 	return
@@ -434,6 +504,9 @@ func gogoarchTags() []string {
 			for i := 0; i <= minor+5 && i <= 9; i++ {
 				list = append(list, fmt.Sprintf("%s.v%d.%d", GOARCH, 8, i))
 			}
+		}
+		if GOARM64.IntrinsicMatchH2 {
+			list = append(list, GOARCH+".intrinsicmatchh2")
 		}
 		return list
 	case "mips", "mipsle":

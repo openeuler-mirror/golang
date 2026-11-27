@@ -116,6 +116,7 @@ var (
 	memprofilerate    = flag.Int64("memprofilerate", 0, "set runtime.MemProfileRate to `rate`")
 	benchmarkFlag     = flag.String("benchmark", "", "set to 'mem' or 'cpu' to enable phase benchmarking")
 	benchmarkFileFlag = flag.String("benchmarkprofile", "", "emit phase profiles to `base`_phase.{cpu,mem}prof")
+	padfuncFlag       = flag.Bool("padfunc", false, "padding the minimum function size to 32 bytes")
 
 	flagW ternaryFlag
 	FlagW = new(bool) // the -w flag, computed in main from flagW
@@ -205,6 +206,7 @@ func Main(arch *sys.Arch, theArch Arch) {
 	flag.Var(&ctxt.LinkMode, "linkmode", "set link `mode`")
 	flag.Var(&ctxt.BuildMode, "buildmode", "set build `mode`")
 	flag.BoolVar(&ctxt.compressDWARF, "compressdwarf", true, "compress DWARF if possible")
+	flag.BoolVar(&goobj.EnableMappingSymbols, "mappingsymbol", false, "generate mapping symbols for arm64")
 	objabi.Flagfn1("L", "add specified `directory` to library path", func(a string) { Lflag(ctxt, a) })
 	objabi.AddVersionFlag() // -V
 	objabi.Flagfn1("X", "add string value `definition` of the form importpath.name=value", func(s string) { addstrdata1(ctxt, s) })
@@ -324,6 +326,13 @@ func Main(arch *sys.Arch, theArch Arch) {
 
 	if *FlagDataAddr != -1 && *FlagDataAddr%*FlagRound != 0 {
 		Exitf("invalid -D value 0x%x: not aligned to rounding quantum 0x%x", *FlagDataAddr, *FlagRound)
+	}
+
+	if goobj.EnableMappingSymbols && (!ctxt.IsARM64() || !ctxt.IsELF) {
+		// mapping symbols are only generated for arm64 ELF; on any other
+		// target the flag is a no-op and must not alter linking behavior
+		// (text splitting, trampolines)
+		goobj.EnableMappingSymbols = false
 	}
 
 	if ctxt.linkShared && !ctxt.IsELF {

@@ -75,7 +75,7 @@ type DebugFlags struct {
 	MayMoreStack          string `help:"call named function before all stack growth checks" concurrent:"ok"`
 	PGODebug              int    `help:"debug profile-guided optimizations"`
 	PGOHash               string `help:"hash value for debugging profile-guided optimizations" concurrent:"ok"`
-	PGOInline             int    `help:"enable profile-guided inlining" concurrent:"ok"`
+	PGOInline             int    `help:"enable profile-guided inlining (0 => off, 1 => default, 2 => multi-level mode)" concurrent:"ok"`
 	PGOInlineCDFThreshold string `help:"cumulative threshold percentage for determining call sites as hot candidates for inlining" concurrent:"ok"`
 	PGOInlineBudget       int    `help:"inline budget for hot functions" concurrent:"ok"`
 	PGODevirtualize       int    `help:"enable profile-guided devirtualization; 0 to disable, 1 to enable interface devirtualization, 2 to enable function devirtualization" concurrent:"ok"`
@@ -85,6 +85,13 @@ type DebugFlags struct {
 	WrapGlobalMapDbg      int    `help:"debug trace output for global map init wrapping"`
 	WrapGlobalMapCtl      int    `help:"global map init wrap control (0 => default, 1 => off, 2 => stress mode, no size cutoff)"`
 	ZeroCopy              int    `help:"enable zero-copy string->[]byte conversions" concurrent:"ok"`
+	ForceInline           int    `help:"enable force inline" concurrent:"ok"`
+	ForceInlineLog        int    `help:"print force inline log" concurrent:"ok"`
+	AArch64LdSt           string `help:"allow to merge loads and stores using ldp/stp on AArch64\nOne of: none, off, load, store, all, on" concurrent:"ok"`
+	AArch64LdStLog        int    `help:"print AArch64 LdSt optimization log"`
+	BlockPredict          int    `help:"schedule blocks using predicted branch information" concurrent:"ok"`
+	BlockPredictLog       int    `help:"print information about branch prediction"`
+	Go119UseJumpTables    int    `help:"allow to use jump tables"`
 
 	ConcurrentOk bool // true if only concurrentOk flags seen
 }

@@ -49,7 +49,10 @@ func Load64(ptr *uint64) uint64
 func Loadp(ptr unsafe.Pointer) unsafe.Pointer
 
 //go:noescape
-func LoadAcq(addr *uint32) uint32
+func LoadAcq(ptr *uint32) uint32
+
+//go:noescape
+func LoadAcq8(ptr *uint8) uint8
 
 //go:noescape
 func LoadAcq64(ptr *uint64) uint64
@@ -98,6 +101,9 @@ func Store(ptr *uint32, val uint32)
 
 //go:noescape
 func Store8(ptr *uint8, val uint8)
+
+//go:noescape
+func Store16(ptr *uint16, val uint16)
 
 //go:noescape
 func Store64(ptr *uint64, val uint64)

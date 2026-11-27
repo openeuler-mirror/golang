@@ -6,6 +6,7 @@ package buildcfg
 
 import (
 	"os"
+	"slices"
 	"testing"
 )
 
@@ -57,7 +58,7 @@ func TestConfigFlags(t *testing.T) {
 		t.Errorf("Wrong parsing of GOARM64=v8.0,lsb")
 	}
 	os.Setenv("GOARM64", "v8.0,lse")
-	if goarm64().Version != "v8.0" || goarm64().LSE != true || goarm64().Crypto != false {
+	if goarm64().Version != "v8.0" || goarm64().LSE != true || goarm64().Crypto != false || goarm64().Rcpc != false || goarm64().RPRFM != false {
 		t.Errorf("Wrong parsing of GOARM64=v8.0,lse")
 	}
 	os.Setenv("GOARM64", "v8.0,crypto")
@@ -75,6 +76,58 @@ func TestConfigFlags(t *testing.T) {
 	os.Setenv("GOARM64", "v9.0")
 	if goarm64().Version != "v9.0" || goarm64().LSE != true || goarm64().Crypto != false {
 		t.Errorf("Wrong parsing of GOARM64=v9.0")
+	}
+	os.Setenv("GOARM64", "v8.0,lse,rcpc")
+	if goarm64().Version != "v8.0" || goarm64().LSE != true || goarm64().Rcpc != true {
+		t.Errorf("Wrong parsing of GOARM64=v8.0,lse,rcpc")
+	}
+	os.Setenv("GOARM64", "v8.0,lse,rprfm")
+	if goarm64().Version != "v8.0" || goarm64().LSE != true || goarm64().RPRFM != false {
+		t.Errorf("Wrong parsing of GOARM64=v8.0,lse,rprfm")
+	}
+	os.Setenv("GOARM64", "v8.9,lse,rprfm")
+	if goarm64().Version != "v8.9" || goarm64().LSE != true || goarm64().RPRFM != true {
+		t.Errorf("Wrong parsing of GOARM64=v8.9,lse,rprfm")
+	}
+	os.Setenv("GOARM64", "v9.0,lse,rprfm")
+	if goarm64().Version != "v9.0" || goarm64().LSE != true || goarm64().RPRFM != false {
+		t.Errorf("Wrong parsing of GOARM64=v9.0,lse,rprfm")
+	}
+	os.Setenv("GOARM64", "v9.4,lse,rprfm")
+	if goarm64().Version != "v9.4" || goarm64().LSE != true || goarm64().RPRFM != true {
+		t.Errorf("Wrong parsing of GOARM64=v9.4,lse,rprfm")
+	}
+
+	// nolse tests
+	os.Setenv("GOARM64", "v8.0,nolse")
+	if g := goarm64(); g.Version != "v8.0" || g.NoLSE != true || g.LSE != false {
+		t.Errorf("Wrong parsing of GOARM64=v8.0,nolse: got Version=%s NoLSE=%v LSE=%v", g.Version, g.NoLSE, g.LSE)
+	}
+
+	os.Setenv("GOARM64", "v8.1,nolse")
+	if g := goarm64(); g.Version != "v8.1" || g.NoLSE != true || g.LSE != true {
+		t.Errorf("Wrong parsing of GOARM64=v8.1,nolse: got Version=%s NoLSE=%v LSE=%v", g.Version, g.NoLSE, g.LSE)
+	}
+
+	Error = nil
+	os.Setenv("GOARM64", "v8.0,lse,nolse")
+	if _ = goarm64(); Error == nil {
+		t.Errorf("Wrong parsing of GOARM64=v8.0,lse,nolse: expected error for explicit conflict")
+	}
+
+	Error = nil
+	os.Setenv("GOARM64", "v8.0,nolse,lse")
+	if _ = goarm64(); Error == nil {
+		t.Errorf("Wrong parsing of GOARM64=v8.0,nolse,lse: expected error for explicit conflict")
+	}
+
+	// String() round-trip: Parse(String(Parse("v8.1,nolse"))) should succeed
+	os.Setenv("GOARM64", "v8.1,nolse")
+	g := goarm64()
+	s := g.String()
+	_, err := ParseGoarm64(s)
+	if err != nil {
+		t.Errorf("Round-trip failed: ParseGoarm64(%q) returned error: %v", s, err)
 	}
 }
 
@@ -122,6 +175,14 @@ func TestGogoarchTags(t *testing.T) {
 				break
 			}
 		}
+	}
+
+	os.Setenv("GOARM64", "v8.0,intrinsicmatchh2")
+	GOARM64 = goarm64()
+	tags = gogoarchTags()
+	want = []string{"arm64.v8.0", "arm64.intrinsicmatchh2"}
+	if !slices.Equal(tags, want) {
+		t.Errorf("gogoarchTags() = %v for GOARM64=v8.0,intrinsicmatchh2, want %v", tags, want)
 	}
 
 	GOARCH = old_goarch

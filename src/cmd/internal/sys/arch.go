@@ -26,6 +26,13 @@ const (
 	Wasm    = goarch.WASM
 )
 
+// NoArch is a sentinel ArchFamily value that does not match any real
+// architecture family. Unlike goarch.ArchFamilyType's zero value (which
+// aliases AMD64, since AMD64 is iota 0 there), NoArch is safe to use as
+// an "unset"/"does not apply" placeholder, e.g. when conditionally
+// disabling a family match based on a build flag.
+const NoArch ArchFamily = -1
+
 // Arch represents an individual architecture.
 type Arch struct {
 	Name   string

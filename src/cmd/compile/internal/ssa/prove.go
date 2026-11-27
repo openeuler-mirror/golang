@@ -6,6 +6,7 @@ package ssa
 
 import (
 	"cmd/compile/internal/types"
+	"cmd/internal/obj"
 	"cmd/internal/src"
 	"cmp"
 	"fmt"
@@ -465,6 +466,9 @@ type factsTable struct {
 	// more than one len(s) for a slice. We could keep a list if necessary.
 	lens map[ID]*Value
 	caps map[ID]*Value
+
+	// Statistics for aggressiveProve optimizations
+	aggressiveProveCount int
 
 	// reusedTopoSortScoresTable recycle allocations for topo-sort
 	reusedTopoSortScoresTable []uint
@@ -1054,9 +1058,9 @@ func (ft *factsTable) update(parent *Block, v, w *Value, d domain, r relation) {
 		}
 	}
 
-	// Process: x+delta > w (with delta constant)
-	// Only signed domain for now (useful for accesses to slices in loops).
 	if r == gt || r == gt|eq {
+		// Signed domain (useful for accesses to slices in loops).
+		// Process: x+delta > w (with delta constant)
 		if x, delta := isConstDelta(v); x != nil && d == signed {
 			if parent.Func.pass.debug > 1 {
 				parent.Func.Warnl(parent.Pos, "x+d %s w; x:%v %v delta:%v w:%v d:%v", r, x, parent.String(), delta, w.AuxInt, d)
@@ -1139,6 +1143,45 @@ func (ft *factsTable) update(parent *Block, v, w *Value, d domain, r relation) {
 						}
 						ft.signedMin(x, min)
 					}
+				}
+			}
+		} else if d == unsigned && isEnableAggressiveProve() {
+			// Unsigned domain: handle x+u >= w (with both u and w constants)
+			if x, delta := isConstDelta(v); x != nil && w.isGenericIntConst() && delta >= 0 {
+				ft.aggressiveProveCount++
+				if parent.Func.pass != nil && parent.Func.pass.debug > 1 {
+					fmt.Printf("aggressiveProve: applying unsigned domain optimization for v%d in block b%d\n", v.ID, parent.ID)
+				}
+				u := uint64(delta)
+				wval := w.AuxUnsigned()
+				xlim := ft.limits[x.ID]
+				_, ok := safeAddU(xlim.umax, u, uint(x.Type.Size()*8))
+				if parent.Func.pass.debug > 1 {
+					parent.Func.Warnl(parent.Pos, "x+u %s w; x:%v %v u:%v w:%v d:%v xumax:%v ok:%v", r, x, parent.String(), u, wval, d, xlim.umax, ok)
+				}
+				// x+u >= w: if x+u never wraps, learn x >= w-u
+				if ok && wval >= u {
+					min := wval - u
+					if r == gt {
+						min++ // actually we have x+u > w, learn x >= w-u+1
+					}
+					ft.unsignedMin(x, min)
+				}
+			} else if x, delta := isConstDelta(w); x != nil && v.isGenericIntConst() && delta >= 0 {
+				u := uint64(delta)
+				vval := v.AuxUnsigned()
+				xlim := ft.limits[x.ID]
+				_, ok := safeAddU(xlim.umax, u, uint(x.Type.Size()*8))
+				if parent.Func.pass.debug > 1 {
+					parent.Func.Warnl(parent.Pos, "v %s x+u; x:%v %v u:%v v:%v d:%v xumax:%v ok:%v", r, x, parent.String(), u, vval, d, xlim.umax, ok)
+				}
+				// x+u <= v: if x+u never wraps, learn x <= v-u
+				if ok && vval >= u {
+					max := vval - u
+					if r == gt && max > 0 {
+						max-- // actually we have x+u < v, learn x <= v-u-1
+					}
+					ft.unsignedMax(x, max)
 				}
 			}
 		}
@@ -1494,6 +1537,10 @@ func getSliceInfo(vp *Value) (inf sliceInfo) {
 // its negation. If either leads to a contradiction, it can trim that
 // successor.
 func prove(f *Func) {
+	aggressiveProveEnabled := isEnableAggressiveProve()
+	if aggressiveProveEnabled && f.pass != nil && f.pass.debug > 1 {
+		fmt.Printf("aggressiveProve: processing function %s\n", f.Name)
+	}
 	// Find induction variables. Currently, findIndVars
 	// is limited to one induction variable per block.
 	var indVars map[*Block]indVar
@@ -1520,6 +1567,9 @@ func prove(f *Func) {
 	}
 
 	ft := newFactsTable(f)
+	if aggressiveProveEnabled {
+		ft.aggressiveProveCount = 0
+	}
 	ft.checkpoint()
 
 	// Find length and capacity ops.
@@ -1647,6 +1697,11 @@ func prove(f *Func) {
 	ft.restore()
 
 	ft.cleanup(f)
+	if aggressiveProveEnabled && f.pass != nil {
+		if f.pass.debug > 0 && ft.aggressiveProveCount > 0 || f.pass.debug > 1 {
+			fmt.Printf("aggressiveProve: completed optimization for function %s, applied %d optimizations\n", f.Name, ft.aggressiveProveCount)
+		}
+	}
 }
 
 // initLimit sets initial constant limit for v.  This limit is based
@@ -1850,14 +1905,28 @@ func (ft *factsTable) flowLimit(v *Value) {
 		// OR can only make the value bigger and can't flip bits proved to be zero in both inputs.
 		a := ft.limits[v.Args[0].ID]
 		b := ft.limits[v.Args[1].ID]
-		ft.unsignedMinMax(v,
-			max(a.umin, b.umin),
-			1<<bits.Len64(a.umax|b.umax)-1)
+		n := uint(bits.Len64(a.umax | b.umax))
+		upper := uint64(1)<<n - 1
+		if isEnableAggressiveProve() {
+			ft.aggressiveProveCount++
+			if sum, ok := safeAddU(a.umax, b.umax, n); ok && sum < upper {
+				upper = sum
+			}
+		}
+		ft.unsignedMinMax(v, max(a.umin, b.umin), upper)
 	case OpXor64, OpXor32, OpXor16, OpXor8:
 		// XOR can't flip bits that are proved to be zero in both inputs.
 		a := ft.limits[v.Args[0].ID]
 		b := ft.limits[v.Args[1].ID]
-		ft.unsignedMax(v, 1<<bits.Len64(a.umax|b.umax)-1)
+		n := uint(bits.Len64(a.umax | b.umax))
+		upper := uint64(1)<<n - 1
+		if isEnableAggressiveProve() {
+			ft.aggressiveProveCount++
+			if sum, ok := safeAddU(a.umax, b.umax, n); ok && sum < upper {
+				upper = sum
+			}
+		}
+		ft.unsignedMax(v, upper)
 	case OpCom64, OpCom32, OpCom16, OpCom8:
 		a := ft.limits[v.Args[0].ID]
 		ft.newLimit(v, a.com(uint(v.Type.Size())*8))
@@ -1948,16 +2017,34 @@ func (ft *factsTable) flowLimit(v *Value) {
 		// where c3 = OpConst [3] and c5 = OpConst [5] are
 		// defined in the entry block, we can derive [3,5]
 		// as the limit for v.
-		l := ft.limits[v.Args[0].ID]
+		l := maybeImproveUpperBound(ft.limits[v.Args[0].ID], v.Args[0])
 		for _, a := range v.Args[1:] {
-			l2 := ft.limits[a.ID]
+			l2 := maybeImproveUpperBound(ft.limits[a.ID], a)
 			l.min = min(l.min, l2.min)
 			l.max = max(l.max, l2.max)
 			l.umin = min(l.umin, l2.umin)
 			l.umax = max(l.umax, l2.umax)
 		}
 		ft.newLimit(v, l)
+	case OpLoad:
+		if upper, ok := getGlobalConstArrayUpperLimit(v); ok {
+			ft.aggressiveProveCount++
+			if v.Block.Func.pass != nil && v.Block.Func.pass.debug > 1 {
+				fmt.Printf("aggressiveProve: applying global constant array upper bound %d for v%d in block b%d\n", upper, v.ID, v.Block.ID)
+			}
+			ft.unsignedMax(v, upper)
+		}
 	}
+}
+
+func maybeImproveUpperBound(lim limit, v *Value) limit {
+	if v.Op != OpLoad {
+		return lim
+	}
+	if upper, ok := getGlobalConstArrayUpperLimit(v); ok {
+		lim.umax = min(lim.umax, upper)
+	}
+	return lim
 }
 
 // detectSliceLenRelation matches the pattern where
@@ -2656,6 +2743,42 @@ func simplifyBlock(sdom SparseTree, ft *factsTable, b *Block) {
 					b.Func.Warnl(v.Pos, "Proved %v (%v)", ft.limits[x.ID], x)
 				}
 			}
+		case OpLess64U, OpLess32U, OpLess16U, OpLess8U, OpLeq64U, OpLeq32U, OpLeq16U, OpLeq8U:
+			if !isEnableAggressiveProve() {
+				break
+			}
+			// Substitute (OpLeqU (Add x [delta]) [cval]) => (OpLeqU x [cval-delta]) here:
+			// opt would need knowledge where unsigned wrap is possible to handle such cases.
+			x, delta := isConstDelta(v.Args[0])
+			if x == nil || !v.Args[1].isGenericIntConst() || delta < 0 {
+				break
+			}
+			ft.aggressiveProveCount++
+			if b.Func.pass != nil && b.Func.pass.debug > 1 {
+				fmt.Printf("aggressiveProve: substituting unsigned comparison v%d in block b%d\n", v.ID, b.ID)
+			}
+			cval := v.Args[1].AuxUnsigned()
+			xlim := ft.limits[x.ID]
+			u := uint64(delta)
+			if _, ok := safeAddU(xlim.umax, u, uint(x.Type.Size()*8)); !ok || u > cval {
+				break
+			}
+			v.SetArg(0, x)
+			typ := v.Args[1].Type
+			c := int64(cval - u)
+			var uval *Value
+			switch typ.Size() {
+			case 1:
+				uval = b.Func.ConstInt8(typ, int8(c))
+			case 2:
+				uval = b.Func.ConstInt16(typ, int16(c))
+			case 4:
+				uval = b.Func.ConstInt32(typ, int32(c))
+			default:
+				uval = b.Func.ConstInt64(typ, c)
+			}
+			ft.initLimitForNewValue(uval)
+			v.SetArg(1, uval)
 		case OpSlicemask:
 			// Replace OpSlicemask operations in b with constants where possible.
 			cap := v.Args[0]
@@ -2956,6 +3079,40 @@ func isConstDelta(v *Value) (w *Value, delta int64) {
 
 // isCleanExt reports whether v is the result of a value-preserving
 // sign or zero extension.
+func getGlobalConstArrayUpperLimit(ld *Value) (uint64, bool) {
+	if !isEnableAggressiveProve() || ld.Op != OpLoad {
+		return 0, false
+	}
+	ptr := ld.Args[0]
+	if ptr.Op != OpAddPtr {
+		return 0, false
+	}
+	addr := ptr.Args[0]
+	if addr.Op != OpAddr || addr.Args[0].Op != OpSB {
+		return 0, false
+	}
+	sym := auxToSym(addr.Aux)
+	if sym == nil {
+		return 0, false
+	}
+	lsym, ok := sym.(*obj.LSym)
+	if !ok {
+		return 0, false
+	}
+	// TODO: The upper bound should be based on some global constant IP analysis instead of hard coding here.
+	// For now these values must be in sync with internal/runtime/gc/sizeclasses.go.
+	switch lsym.Name {
+	case "internal/runtime/gc.SizeToSizeClass8":
+		return 32, true
+	case "internal/runtime/gc.SizeToSizeClass128":
+		return 67, true
+	case "internal/runtime/gc.SizeClassToSize":
+		return 32768, true
+	default:
+	}
+	return 0, false
+}
+
 func isCleanExt(v *Value) bool {
 	switch v.Op {
 	case OpSignExt8to16, OpSignExt8to32, OpSignExt8to64,

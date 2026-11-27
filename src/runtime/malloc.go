@@ -127,8 +127,15 @@ const (
 	_64bit = 1 << (^uintptr(0) >> 63) / 2
 
 	// Tiny allocator parameters, see "Tiny allocator" comment in malloc.go.
-	_TinySize      = gc.TinySize
-	_TinySizeClass = int8(gc.TinySizeClass)
+	//
+	// gc.TinySize is the baseline block size that internal/runtime/gc and the
+	// size-specialized allocators in malloc_generated.go are generated for.
+	// The tinysize experiment doubles the block the runtime actually combines
+	// into, moving it up one power-of-two size class. mallocinit checks that
+	// the resulting class really has that element size.
+	_TinySizeMultiple = 1 + goexperiment.TinySizeInt
+	_TinySize         = gc.TinySize * _TinySizeMultiple
+	_TinySizeClass    = int8(gc.TinySizeClass * _TinySizeMultiple)
 
 	_FixAllocChunk = 16 << 10 // Chunk size for FixAlloc
 
@@ -1014,6 +1021,9 @@ func (c *mcache) nextFree(spc spanClass) (v gclinkptr, s *mspan, checkGCTrigger 
 		throw("freeIndex is not valid")
 	}
 
+	// Clear the span if necessary
+	clearSpanFunc(s)
+
 	v = gclinkptr(uintptr(freeIndex)*s.elemsize + s.base())
 	s.allocCount++
 	if s.allocCount > s.nelems {
@@ -1021,6 +1031,13 @@ func (c *mcache) nextFree(spc spanClass) (v gclinkptr, s *mspan, checkGCTrigger 
 		throw("s.allocCount > s.nelems")
 	}
 	return
+}
+
+func clearSpanFunc(s *mspan) {
+	if goexperiment.ClearSpan && (s.allocCount == 0) && (s.needzero != 0) {
+		memclrNoHeapPointers(unsafe.Pointer(s.startAddr), (s.elemsize * uintptr(s.nelems)))
+		s.needzero = 0
+	}
 }
 
 // doubleCheckMalloc enables a bunch of extra checks to malloc to double-check
@@ -1196,6 +1213,11 @@ func mallocgc(size uintptr, typ *_type, needzero bool) unsafe.Pointer {
 	if debug.malloc {
 		postMallocgcDebug(x, elemsize, typ)
 	}
+
+	if goexperiment.PrefetchMalloc {
+		sys.Prefetch(uintptr(unsafe.Add(x, size)))
+	}
+
 	return x
 }
 
@@ -1246,6 +1268,9 @@ func mallocgcTiny(size uintptr, typ *_type) (unsafe.Pointer, uintptr) {
 	// reduces heap size by ~20%.
 	c := getMCache(mp)
 	off := c.tinyoffset
+	if goexperiment.PrefetchMalloc {
+		sys.Prefetch(uintptr(unsafe.Pointer(&c.alloc[tinySpanClass])))
+	}
 	// Align tiny pointer for required (conservative) alignment.
 	if size&7 == 0 {
 		off = alignUp(off, 8)
@@ -1279,8 +1304,17 @@ func mallocgcTiny(size uintptr, typ *_type) (unsafe.Pointer, uintptr) {
 		v, span, checkGCTrigger = c.nextFree(tinySpanClass)
 	}
 	x := unsafe.Pointer(v)
-	(*[2]uint64)(x)[0] = 0 // Always zero
-	(*[2]uint64)(x)[1] = 0
+	if !goexperiment.ClearSpan || span.needzero != 0 {
+		if goexperiment.TinySize {
+			(*[4]uint64)(x)[0] = 0
+			(*[4]uint64)(x)[1] = 0
+			(*[4]uint64)(x)[2] = 0
+			(*[4]uint64)(x)[3] = 0
+		} else {
+			(*[2]uint64)(x)[0] = 0
+			(*[2]uint64)(x)[1] = 0
+		}
+	}
 	// See if we need to replace the existing tiny block with the new one
 	// based on amount of remaining free space.
 	if !raceenabled && (size < c.tinyoffset || c.tiny == 0) {
@@ -1295,7 +1329,9 @@ func mallocgcTiny(size uintptr, typ *_type) (unsafe.Pointer, uintptr) {
 	// collector. Otherwise, on weakly ordered machines,
 	// the garbage collector could follow a pointer to x,
 	// but see uninitialized memory or stale heap bits.
-	publicationBarrier()
+	if !goexperiment.AtomicVar {
+		publicationBarrier()
+	}
 
 	if writeBarrier.enabled {
 		// Allocate black during GC.
@@ -1312,7 +1348,11 @@ func mallocgcTiny(size uintptr, typ *_type) (unsafe.Pointer, uintptr) {
 		// scanner produces pointers out of thin air, so without additional
 		// synchronization it might otherwise observe a partially-initialized
 		// object, which could crash the program.
-		span.freeIndexForScan = span.freeindex
+		if goexperiment.AtomicVar {
+			atomicStoreFreeIndexForScan(span)
+		} else {
+			span.freeIndexForScan = span.freeindex
+		}
 	}
 
 	// Note cache c only valid while m acquired; see #47302
@@ -1407,7 +1447,9 @@ func mallocgcSmallNoscan(size uintptr, typ *_type, needzero bool) (unsafe.Pointe
 	// collector. Otherwise, on weakly ordered machines,
 	// the garbage collector could follow a pointer to x,
 	// but see uninitialized memory or stale heap bits.
-	publicationBarrier()
+	if !goexperiment.AtomicVar {
+		publicationBarrier()
+	}
 
 	if writeBarrier.enabled {
 		// Allocate black during GC.
@@ -1424,7 +1466,11 @@ func mallocgcSmallNoscan(size uintptr, typ *_type, needzero bool) (unsafe.Pointe
 		// scanner produces pointers out of thin air, so without additional
 		// synchronization it might otherwise observe a partially-initialized
 		// object, which could crash the program.
-		span.freeIndexForScan = span.freeindex
+		if goexperiment.AtomicVar {
+			atomicStoreFreeIndexForScan(span)
+		} else {
+			span.freeIndexForScan = span.freeindex
+		}
 	}
 
 	// Note cache c only valid while m acquired; see #47302
@@ -1547,7 +1593,9 @@ func mallocgcSmallScanNoHeader(size uintptr, typ *_type) (unsafe.Pointer, uintpt
 	// collector. Otherwise, on weakly ordered machines,
 	// the garbage collector could follow a pointer to x,
 	// but see uninitialized memory or stale heap bits.
-	publicationBarrier()
+	if !goexperiment.AtomicVar {
+		publicationBarrier()
+	}
 
 	if writeBarrier.enabled {
 		// Allocate black during GC.
@@ -1564,7 +1612,11 @@ func mallocgcSmallScanNoHeader(size uintptr, typ *_type) (unsafe.Pointer, uintpt
 		// scanner produces pointers out of thin air, so without additional
 		// synchronization it might otherwise observe a partially-initialized
 		// object, which could crash the program.
-		span.freeIndexForScan = span.freeindex
+		if goexperiment.AtomicVar {
+			atomicStoreFreeIndexForScan(span)
+		} else {
+			span.freeIndexForScan = span.freeindex
+		}
 	}
 
 	// Note cache c only valid while m acquired; see #47302
@@ -1640,7 +1692,9 @@ func mallocgcSmallScanHeader(size uintptr, typ *_type) (unsafe.Pointer, uintptr)
 	// collector. Otherwise, on weakly ordered machines,
 	// the garbage collector could follow a pointer to x,
 	// but see uninitialized memory or stale heap bits.
-	publicationBarrier()
+	if !goexperiment.AtomicVar {
+		publicationBarrier()
+	}
 
 	if writeBarrier.enabled {
 		// Allocate black during GC.
@@ -1657,7 +1711,11 @@ func mallocgcSmallScanHeader(size uintptr, typ *_type) (unsafe.Pointer, uintptr)
 		// scanner produces pointers out of thin air, so without additional
 		// synchronization it might otherwise observe a partially-initialized
 		// object, which could crash the program.
-		span.freeIndexForScan = span.freeindex
+		if goexperiment.AtomicVar {
+			atomicStoreFreeIndexForScan(span)
+		} else {
+			span.freeIndexForScan = span.freeindex
+		}
 	}
 
 	// Note cache c only valid while m acquired; see #47302
@@ -1714,7 +1772,9 @@ func mallocgcLarge(size uintptr, typ *_type, needzero bool) (unsafe.Pointer, uin
 	// Otherwise, on weakly ordered machines, the garbage
 	// collector could follow a pointer to x, but see a stale
 	// largeType value.
-	publicationBarrier()
+	if !goexperiment.AtomicVar {
+		publicationBarrier()
+	}
 
 	if writeBarrier.enabled {
 		// Allocate black during GC.
@@ -1731,7 +1791,11 @@ func mallocgcLarge(size uintptr, typ *_type, needzero bool) (unsafe.Pointer, uin
 		// scanner produces pointers out of thin air, so without additional
 		// synchronization it might otherwise observe a partially-initialized
 		// object, which could crash the program.
-		span.freeIndexForScan = span.freeindex
+		if goexperiment.AtomicVar {
+			atomicStoreFreeIndexForScan(span)
+		} else {
+			span.freeIndexForScan = span.freeindex
+		}
 	}
 
 	// Note cache c only valid while m acquired; see #47302

@@ -510,6 +510,12 @@ func rewriteValueARM64(v *Value) bool {
 	case OpAtomicLoad8:
 		v.Op = OpARM64LDARB
 		return true
+	case OpAtomicLoadAcq32:
+		v.Op = OpARM64LDAPRW
+		return true
+	case OpAtomicLoadAcq64:
+		v.Op = OpARM64LDAPR
+		return true
 	case OpAtomicLoadPtr:
 		v.Op = OpARM64LDAR
 		return true
@@ -530,6 +536,9 @@ func rewriteValueARM64(v *Value) bool {
 		return true
 	case OpAtomicOr8valueVariant:
 		v.Op = OpARM64LoweredAtomicOr8Variant
+		return true
+	case OpAtomicStore16:
+		v.Op = OpARM64STLRH
 		return true
 	case OpAtomicStore32:
 		v.Op = OpARM64STLRW

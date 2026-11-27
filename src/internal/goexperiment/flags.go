@@ -128,4 +128,37 @@ type Flags struct {
 
 	// RuntimeSecret enables the runtime/secret package.
 	RuntimeSecret bool
+
+	// StepOpt enables optimization for func step in package runtime
+	StepOpt bool
+
+	// WideTrie uses larger children group in sync.hashtriemap
+	WideTrie bool
+
+	// MemmoveOpt enables fast memmove
+	MemmoveOpt bool
+
+	// Enable atomic
+	AtomicVar bool
+
+	// Crc32cOpt enables the six-stream arm64 CRC32C implementation for
+	// inputs of 1024 bytes or more.
+	Crc32cOpt bool
+
+	// RevertCopyHashKeys enables the "revert" hash map implementation.
+	RevertCopyHashKeys bool
+
+	// Clear the span if necessary
+	ClearSpan bool
+
+	// ReflectRWLock enables a read-lock fast path in reflect.initFuncTypes
+	// for the function-type cache, reducing lock contention on concurrent
+	// reflect.FuncOf calls when the cache is hot.
+	ReflectRWLock bool
+
+	// set tinysize to 32
+	TinySize bool
+
+	// Kunpeng malloc prefetch optimization.
+	PrefetchMalloc bool
 }

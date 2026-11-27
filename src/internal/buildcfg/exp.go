@@ -151,6 +151,18 @@ func ParseGOEXPERIMENT(goos, goarch, goexp string) (*ExperimentFlags, error) {
 	if flags.RegabiArgs && !flags.RegabiWrappers {
 		return nil, fmt.Errorf("GOEXPERIMENT regabiargs requires regabiwrappers")
 	}
+	// The size-specialized allocators in runtime/malloc_generated.go are
+	// generated against the tiny block size in runtime/_mkmalloc: each
+	// mallocgcTinySizeN zeroes exactly gc.TinySize bytes and reports the
+	// element size of gc.TinySizeClass, and the compiler's
+	// ir.Syms.MallocGCTiny table is sized to match. tinysize moves the block
+	// the runtime combines into, so those generated allocators would describe
+	// the wrong object. The generated files are checked in and cannot be
+	// build-tag conditional, so the pair cannot be supported without
+	// regenerating them; reject it rather than silently miscompiling.
+	if flags.TinySize && flags.SizeSpecializedMalloc {
+		return nil, fmt.Errorf("GOEXPERIMENT tinysize is incompatible with sizespecializedmalloc")
+	}
 	return flags, nil
 }
 

@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"fmt"
 	"internal/asan"
+	"internal/goexperiment"
 	"internal/profile"
 	"internal/profilerecord"
 	"internal/testenv"
@@ -213,19 +214,46 @@ func TestGenericsInlineLocations(t *testing.T) {
 	const expectedSample = "testing.tRunner;runtime/pprof.TestGenericsInlineLocations;runtime/pprof.nonRecursiveGenericAllocFunction[go.shape.struct {},go.shape.struct { runtime/pprof.buf [128]uint8 }];runtime/pprof.nonRecursiveGenericAllocFunction[go.shape.struct { runtime/pprof.buf [128]uint8 },go.shape.struct {}];runtime/pprof.storeAlloc [1 16 1 16]"
 	const expectedLocation = "runtime/pprof.nonRecursiveGenericAllocFunction[go.shape.struct {},go.shape.struct { runtime/pprof.buf [128]uint8 }];runtime/pprof.nonRecursiveGenericAllocFunction[go.shape.struct { runtime/pprof.buf [128]uint8 },go.shape.struct {}];runtime/pprof.storeAlloc"
 	const expectedLocationNewInliner = "runtime/pprof.TestGenericsInlineLocations;" + expectedLocation
+
+	// With the tinysize experiment the two 16-byte allocations are combined
+	// into one 32-byte tiny block, so the sample reports 32 bytes and may be
+	// attributed to either of the two allocating frames.
+	const expectedSampleTiny = "testing.tRunner;runtime/pprof.TestGenericsInlineLocations;runtime/pprof.nonRecursiveGenericAllocFunction[go.shape.struct { runtime/pprof.buf [128]uint8 },go.shape.struct {}];runtime/pprof.storeAlloc [1 32 1 32]"
+	const expectedSampleTiny2 = "testing.tRunner;runtime/pprof.TestGenericsInlineLocations;runtime/pprof.nonRecursiveGenericAllocFunction[go.shape.struct {},go.shape.struct { runtime/pprof.buf [128]uint8 }];runtime/pprof.nonRecursiveGenericAllocFunction[go.shape.struct { runtime/pprof.buf [128]uint8 },go.shape.struct {}];runtime/pprof.storeAlloc [1 32 1 32]"
+	const expectedLocationTiny = "runtime/pprof.nonRecursiveGenericAllocFunction[go.shape.struct { runtime/pprof.buf [128]uint8 },go.shape.struct {}];runtime/pprof.storeAlloc"
+	const expectedLocationNewInlinerTiny = "runtime/pprof.TestGenericsInlineLocations;" + expectedLocationTiny
+
+	matchesSample := func(got string) bool {
+		if goexperiment.TinySize {
+			return got == expectedSampleTiny || got == expectedSampleTiny2
+		}
+		return got == expectedSample
+	}
+	matchesLocation := func(got string) bool {
+		if got == expectedLocation || got == expectedLocationNewInliner {
+			return true
+		}
+		return goexperiment.TinySize &&
+			(got == expectedLocationTiny || got == expectedLocationNewInlinerTiny)
+	}
+
 	var s *profile.Sample
 	for _, sample := range p.Sample {
-		if sampleToString(sample) == expectedSample {
+		if matchesSample(sampleToString(sample)) {
 			s = sample
 			break
 		}
 	}
 	if s == nil {
-		t.Fatalf("expected \n%s\ngot\n%s", expectedSample, strings.Join(profileToStrings(p), "\n"))
+		want := expectedSample
+		if goexperiment.TinySize {
+			want = expectedSampleTiny + "\n" + expectedSampleTiny2
+		}
+		t.Fatalf("expected \n%s\ngot\n%s", want, strings.Join(profileToStrings(p), "\n"))
 	}
 	loc := s.Location[0]
 	actual := strings.Join(locationToStrings(loc, nil), ";")
-	if expectedLocation != actual && expectedLocationNewInliner != actual {
+	if !matchesLocation(actual) {
 		t.Errorf("expected a location with at least 3 functions\n%s\ngot\n%s\n", expectedLocation, actual)
 	}
 }

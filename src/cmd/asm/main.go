@@ -18,6 +18,7 @@ import (
 	"cmd/asm/internal/lex"
 
 	"cmd/internal/bio"
+	"cmd/internal/goobj"
 	"cmd/internal/obj"
 	"cmd/internal/objabi"
 	"cmd/internal/telemetry/counter"
@@ -39,6 +40,11 @@ func main() {
 	if architecture == nil {
 		log.Fatalf("unrecognized architecture %s", GOARCH)
 	}
+	if goobj.EnableMappingSymbols && GOARCH != "arm64" {
+		// mapping symbols are arm64-only; keep the goobj file format
+		// identical to upstream on other architectures
+		goobj.EnableMappingSymbols = false
+	}
 	ctxt := obj.Linknew(architecture.LinkArch)
 	ctxt.CompressInstructions = flags.DebugFlags.CompressInstructions != 0
 	ctxt.Debugasm = flags.PrintOut
@@ -48,6 +54,15 @@ func main() {
 	ctxt.Flag_shared = *flags.Shared || *flags.Dynlink
 	ctxt.Flag_maymorestack = flags.DebugFlags.MayMoreStack
 	ctxt.Debugpcln = flags.DebugFlags.PCTab
+
+	if flags.DebugFlags.AArch64LdSt != "" {
+		ctxt.AArch64LdSt = flags.DebugFlags.AArch64LdSt
+	} else {
+		// Usually AArch64 load/store merging works fine for assembly code,
+		// but it's possible to do some address calculation + branch, where
+		// we can't detect the LABELs. So, disable by default.
+		ctxt.AArch64LdSt = "off"
+	}
 	ctxt.IsAsm = true
 	ctxt.Pkgpath = *flags.Importpath
 	ctxt.DwTextCount = objabi.DummyDwarfFunctionCountForAssembler()

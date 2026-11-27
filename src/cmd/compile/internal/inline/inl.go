@@ -43,6 +43,8 @@ import (
 	"cmd/internal/obj"
 	"cmd/internal/pgo"
 	"cmd/internal/src"
+	"math"
+	"sync"
 )
 
 // Inlining budget parameters, gathered in one place
@@ -58,6 +60,9 @@ const (
 	inlineBigFunctionNodes      = 5000                 // Functions with this many nodes are considered "big".
 	inlineBigFunctionMaxCost    = 20                   // Max cost of inlinee when inlining into a "big" function.
 	inlineClosureCalledOnceCost = 10 * inlineMaxBudget // if a closure is just called once, inline it.
+
+	// The hairyVisitor.budget may be increased in some place, so set to MaxInt32/2 to avoid addition overflow.
+	forceInlineBudget = math.MaxInt32 / 2
 )
 
 var (
@@ -159,6 +164,67 @@ func hotNodesFromCDF(p *pgoir.Profile) (float64, []pgo.NamedCallEdge) {
 	return 0, p.NamedEdgeMap.ByWeight
 }
 
+// forceInlineMap contains the function list which want to be force inlined.
+var forceInlineMap map[string]struct{}
+var forceInlineInitOnce = sync.Once{}
+
+// initForceInlineFuncList init forceInlineMap which contains force inline functions.
+func initForceInlineFuncList() {
+	switch base.Debug.ForceInline {
+	case 0:
+		return
+
+	case 1:
+		// Add default force inline function list.
+		// You may need update this list when you update the go version.
+		forceInlineMap = map[string]struct{}{
+			"runtime.userArenaHeapBitsSetSliceType": {},
+
+			"runtime.nextFreeFast":          {},
+			"runtime.(*mcache).nextFree":    {},
+			"runtime.(*mcentral).cacheSpan": {},
+			"runtime.gcmarknewobject":       {},
+			"runtime.deductAssistCredit":    {},
+
+			"runtime.mallocgcSmallScanNoHeader": {},
+
+			"runtime.mallocgc": {},
+
+			"runtime.scanObject": {},
+			"runtime.findObject": {},
+			"runtime.greyobject": {},
+			"runtime.newobject":  {},
+		}
+
+	case 2:
+		// Inline mallocgc sub-functions into mallocgc itself.
+		// This helps aggressiveprove to optimize away bound checks in resulting mallocgc.
+		forceInlineMap = map[string]struct{}{
+			"runtime.mallocgcTiny":              {},
+			"runtime.mallocgcSmallNoscan":       {},
+			"runtime.mallocgcSmallScanNoHeader": {},
+			"runtime.mallocgcSmallScanHeader":   {},
+			"runtime.mallocgcLarge":             {},
+		}
+
+	default:
+		base.Errorf("-forceinline does not support setting to %d", base.Debug.ForceInline)
+		base.ErrorExit()
+	}
+}
+
+// isForceInlineFunc determines whether the function needs to be force inlined.
+func isForceInlineFunc(fn *ir.Func) bool {
+	if base.Debug.ForceInline == 0 {
+		return false
+	}
+	forceInlineInitOnce.Do(initForceInlineFuncList)
+
+	// Note: Here use ir.LinkFuncName, not ir.PkgFuncName.
+	_, ok := forceInlineMap[ir.LinkFuncName(fn)]
+	return ok
+}
+
 // CanInlineFuncs computes whether a batch of functions are inlinable.
 func CanInlineFuncs(funcs []*ir.Func, profile *pgoir.Profile) {
 	if profile != nil {
@@ -208,6 +274,13 @@ func simdCreditMultiplier(fn *ir.Func) int32 {
 // Note that inlineCostOk has the final say on whether an inline will
 // happen; changes here merely make inlines possible.
 func inlineBudget(fn *ir.Func, profile *pgoir.Profile, relaxed bool, verbose bool) int32 {
+	if isForceInlineFunc(fn) {
+		// Update the budget for force inline function.
+		if base.Debug.ForceInlineLog > 1 {
+			fmt.Printf("force-inline enabled increased budget=%v for func=%v\n", forceInlineBudget, ir.PkgFuncName(fn))
+		}
+		return forceInlineBudget
+	}
 	// Update the budget for profile-guided inlining.
 	budget := int32(inlineMaxBudget)
 
@@ -239,7 +312,8 @@ func CanInline(fn *ir.Func, profile *pgoir.Profile) {
 	}
 
 	var reason string // reason, if any, that the function was not inlined
-	if base.Flag.LowerM > 1 || logopt.Enabled() {
+	var isForceInlineFn = isForceInlineFunc(fn)
+	if base.Flag.LowerM > 1 || logopt.Enabled() || (base.Debug.ForceInlineLog > 1 && isForceInlineFn) {
 		defer func() {
 			if reason != "" {
 				if base.Flag.LowerM > 1 {
@@ -247,6 +321,11 @@ func CanInline(fn *ir.Func, profile *pgoir.Profile) {
 				}
 				if logopt.Enabled() {
 					logopt.LogOpt(fn.Pos(), "cannotInlineFunction", "inline", ir.FuncName(fn), reason)
+				}
+				if isForceInlineFn {
+					// Print the reason why the function cannot be force inlined.
+					fmt.Printf("force-inline cannot inline func=%v: %s at %v\n",
+						ir.PkgFuncName(fn), reason, ir.Line(fn))
 				}
 			}
 		}()
@@ -962,13 +1041,16 @@ var InlineCall = func(callerfn *ir.Func, call *ir.CallExpr, fn *ir.Func, inlInde
 //   - the "max cost" limit used to make the decision (which may differ depending on func size)
 //   - the score assigned to this specific callsite
 //   - whether the inlined function is "hot" according to PGO.
-func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCalledOnce bool) (bool, int32, int32, bool) {
+func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCalledOnce bool, forceInl bool) (bool, int32, int32, bool) {
 	maxCost := int32(inlineMaxBudget)
 
 	if bigCaller {
 		// We use this to restrict inlining into very big functions.
 		// See issue 26546 and 17566.
 		maxCost = inlineBigFunctionMaxCost
+	}
+	if forceInl {
+		maxCost = forceInlineBudget
 	}
 
 	simdMaxCost := simdCreditMultiplier(callee) * maxCost
@@ -991,7 +1073,21 @@ func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCal
 	}
 
 	lineOffset := pgoir.NodeLineOffset(n, caller)
-	csi := pgoir.CallSiteInfo{LineOffset: lineOffset, Caller: caller}
+	parentCaller := caller
+	baseOffset := lineOffset
+	if base.Debug.PGOInline == 2 {
+		parentCallerName := ir.LinkFuncName(caller)
+		parentInlIdx := base.Ctxt.PosTable.Pos(n.Pos()).Base().InliningIndex()
+		if parentInlIdx >= 0 {
+			parentCallerName = base.Ctxt.InlTree.InlinedFunction(parentInlIdx).Name
+		}
+		if f, err := pgoir.LookupFunc(parentCallerName); err == nil {
+			parentCaller = f
+			lineOffset = pgoir.NodeLineOffset(n, parentCaller)
+		}
+	}
+
+	csi := pgoir.CallSiteInfo{LineOffset: lineOffset, Caller: parentCaller}
 	_, hot := candHotEdgeMap[csi]
 
 	if metric <= maxCost {
@@ -1007,6 +1103,10 @@ func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCal
 		return false, maxCost, metric, false
 	}
 
+	if base.Debug.PGODebug > 0 && base.Debug.PGOInline == 2 && baseOffset != lineOffset {
+		fmt.Printf("changed offset from %v to %v; callee = %v, parent caller = %v (start line: %v), root caller = %v\n", baseOffset, lineOffset, ir.LinkFuncName(callee), ir.LinkFuncName(parentCaller), int(base.Ctxt.InnermostPos(parentCaller.Pos()).RelLine()), ir.LinkFuncName(caller))
+	}
+
 	// Hot
 
 	if bigCaller {
@@ -1014,6 +1114,15 @@ func inlineCostOK(n *ir.CallExpr, caller, callee *ir.Func, bigCaller, closureCal
 			fmt.Printf("hot-big check disallows inlining for call %s (cost %d) at %v in big function %s\n", ir.PkgFuncName(callee), callee.Inl.Cost, ir.Line(n), ir.PkgFuncName(caller))
 		}
 		return false, maxCost, metric, false
+	}
+
+	if base.Debug.PGOInline == 2 {
+		if caller.Pragma&ir.Nosplit != 0 && parentCaller != caller {
+			if base.Debug.PGODebug > 0 {
+				fmt.Printf("%v: prevent inlining of hot call %s (cost %d) in function %s: root function is nosplit. Parent caller = %v\n", ir.Line(n), ir.PkgFuncName(callee), callee.Inl.Cost, ir.PkgFuncName(caller), ir.LinkFuncName(parentCaller))
+			}
+			return false, maxCost, metric, false
+		}
 	}
 
 	if metric > inlineHotMaxBudget {
@@ -1059,8 +1168,17 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 		return false, 0, false
 	}
 
-	ok, maxCost, callSiteScore, hot := inlineCostOK(n, callerfn, callee, bigCaller, closureCalledOnce)
-	if !ok {
+	forceInl := isForceInlineFunc(callee)
+	ok, maxCost, callSiteScore, hot := inlineCostOK(n, callerfn, callee, bigCaller, closureCalledOnce, forceInl)
+	if forceInl {
+		if !ok {
+			if log && base.Debug.ForceInlineLog > 0 {
+				fmt.Printf("force-inline cannot inline func=%s: cost=%d exceeds budget=%d at %v\n",
+					ir.PkgFuncName(callee), callee.Inl.Cost, forceInlineBudget, ir.Line(n))
+			}
+			return false, 0, false
+		}
+	} else if !ok {
 		// callee cost too high for this call site.
 		if log && logopt.Enabled() {
 			logopt.LogOpt(n.Pos(), "cannotInlineCall", "inline", ir.FuncName(callerfn),
@@ -1133,6 +1251,11 @@ func canInlineCallExpr(callerfn *ir.Func, n *ir.CallExpr, callee *ir.Func, bigCa
 			}
 			return false, 0, false
 		}
+	}
+
+	if forceInl && log && base.Debug.ForceInlineLog > 0 {
+		fmt.Printf("force-inline check allows `%s` inlining `%s` (cost=%d) at %v\n", ir.PkgFuncName(callerfn),
+			ir.PkgFuncName(callee), callee.Inl.Cost, ir.Line(n))
 	}
 
 	return true, callSiteScore, hot

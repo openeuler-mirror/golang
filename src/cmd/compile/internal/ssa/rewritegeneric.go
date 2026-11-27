@@ -11987,6 +11987,48 @@ func rewriteValuegeneric_OpLoad(v *Value) bool {
 		v.copyOf(x)
 		return true
 	}
+	// match: (Load <typ.UInt8> p1 (Store {typ.Bool} p2 x _))
+	// cond: isEnableAggressiveProve() && isSamePtr(p1, p2)
+	// result: (CvtBoolToUint8 x)
+	for {
+		if v.Type != typ.UInt8 {
+			break
+		}
+		p1 := v_0
+		if v_1.Op != OpStore || auxToType(v_1.Aux) != typ.Bool {
+			break
+		}
+		x := v_1.Args[1]
+		p2 := v_1.Args[0]
+		if !(isEnableAggressiveProve() && isSamePtr(p1, p2)) {
+			break
+		}
+		v.reset(OpCvtBoolToUint8)
+		v.AddArg(x)
+		return true
+	}
+	// match: (Load <typ.UInt8> (NilCheck p1 st:(Store {typ.Bool} p2 x _)) st)
+	// cond: isEnableAggressiveProve() && isSamePtr(p1, p2)
+	// result: (CvtBoolToUint8 x)
+	for {
+		if v.Type != typ.UInt8 || v_0.Op != OpNilCheck {
+			break
+		}
+		_ = v_0.Args[1]
+		p1 := v_0.Args[0]
+		st := v_0.Args[1]
+		if st.Op != OpStore || auxToType(st.Aux) != typ.Bool {
+			break
+		}
+		x := st.Args[1]
+		p2 := st.Args[0]
+		if st != v_1 || !(isEnableAggressiveProve() && isSamePtr(p1, p2)) {
+			break
+		}
+		v.reset(OpCvtBoolToUint8)
+		v.AddArg(x)
+		return true
+	}
 	// match: (Load <t1> p1 (Store {t2} p2 (Const64 [x]) _))
 	// cond: isSamePtr(p1,p2) && t2.Size() == 8 && is64BitFloat(t1) && !math.IsNaN(math.Float64frombits(uint64(x)))
 	// result: (Const64F [math.Float64frombits(uint64(x))])
@@ -31689,6 +31731,73 @@ func rewriteValuegeneric_OpStaticLECall(v *Value) bool {
 		v0 := b.NewValue0(v.Pos, OpStringMake, typ.String)
 		v0.AddArg2(ptr, len)
 		v.AddArg3(dict_, v0, mem)
+		return true
+	}
+	// match: (StaticLECall {f} [argsize] (ConstNil) s:(SelectN [0] sbts:(StaticLECall {g} _ ptr len mem)) m:(SelectN [1] sbts))
+	// cond: isSameCall(f, "runtime.stringtoslicebyte") && isSameCall(g, "runtime.slicebytetostring") && s.Uses == 1 && sbts.Uses == 2 && bytesStringBytesOpt() && resetCopy(m, mem) && clobber(sbts) && clobber(s) && bytesStringBytesNote(v, sbts, "escaping result, one makeslicecopy from b")
+	// result: bytesStringBytesCopy(v, ptr, len, mem)
+	for {
+		if len(v.Args) != 3 {
+			break
+		}
+		f := auxToCall(v.Aux)
+		_ = v.Args[2]
+		v_0 := v.Args[0]
+		if v_0.Op != OpConstNil {
+			break
+		}
+		s := v.Args[1]
+		if s.Op != OpSelectN || auxIntToInt64(s.AuxInt) != 0 {
+			break
+		}
+		sbts := s.Args[0]
+		if sbts.Op != OpStaticLECall || len(sbts.Args) != 4 {
+			break
+		}
+		g := auxToCall(sbts.Aux)
+		mem := sbts.Args[3]
+		ptr := sbts.Args[1]
+		len := sbts.Args[2]
+		m := v.Args[2]
+		if m.Op != OpSelectN || auxIntToInt64(m.AuxInt) != 1 || sbts != m.Args[0] || !(isSameCall(f, "runtime.stringtoslicebyte") && isSameCall(g, "runtime.slicebytetostring") && s.Uses == 1 && sbts.Uses == 2 && bytesStringBytesOpt() && resetCopy(m, mem) && clobber(sbts) && clobber(s) && bytesStringBytesNote(v, sbts, "escaping result, one makeslicecopy from b")) {
+			break
+		}
+		v.copyOf(bytesStringBytesCopy(v, ptr, len, mem))
+		return true
+	}
+	// match: (StaticLECall {f} [argsize] buf s:(SelectN [0] sbts:(StaticLECall {g} _ ptr len mem)) m:(SelectN [1] sbts))
+	// cond: isSameCall(f, "runtime.stringtoslicebyte") && isSameCall(g, "runtime.slicebytetostring") && s.Uses == 1 && sbts.Uses == 2 && bytesStringBytesOpt() && resetCopy(m, mem) && clobber(sbts) && clobber(s) && bytesStringBytesNote(v, sbts, "stack buffer, stringtoslicebyte reads b")
+	// result: (StaticLECall {f} [argsize] buf (StringMake <typ.String> ptr len) mem)
+	for {
+		if len(v.Args) != 3 {
+			break
+		}
+		argsize := auxIntToInt32(v.AuxInt)
+		f := auxToCall(v.Aux)
+		_ = v.Args[2]
+		buf := v.Args[0]
+		s := v.Args[1]
+		if s.Op != OpSelectN || auxIntToInt64(s.AuxInt) != 0 {
+			break
+		}
+		sbts := s.Args[0]
+		if sbts.Op != OpStaticLECall || len(sbts.Args) != 4 {
+			break
+		}
+		g := auxToCall(sbts.Aux)
+		mem := sbts.Args[3]
+		ptr := sbts.Args[1]
+		len := sbts.Args[2]
+		m := v.Args[2]
+		if m.Op != OpSelectN || auxIntToInt64(m.AuxInt) != 1 || sbts != m.Args[0] || !(isSameCall(f, "runtime.stringtoslicebyte") && isSameCall(g, "runtime.slicebytetostring") && s.Uses == 1 && sbts.Uses == 2 && bytesStringBytesOpt() && resetCopy(m, mem) && clobber(sbts) && clobber(s) && bytesStringBytesNote(v, sbts, "stack buffer, stringtoslicebyte reads b")) {
+			break
+		}
+		v.reset(OpStaticLECall)
+		v.AuxInt = int32ToAuxInt(argsize)
+		v.Aux = callToAux(f)
+		v0 := b.NewValue0(v.Pos, OpStringMake, typ.String)
+		v0.AddArg2(ptr, len)
+		v.AddArg3(buf, v0, mem)
 		return true
 	}
 	return false
