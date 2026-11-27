@@ -10,6 +10,7 @@ import (
 	"cmd/internal/src"
 	"cmp"
 	"fmt"
+	"internal/buildcfg"
 	"math"
 	"math/bits"
 	"slices"
@@ -3077,6 +3078,33 @@ func isConstDelta(v *Value) (w *Value, delta int64) {
 	return nil, 0
 }
 
+// sizeClassArrayUpperLimit returns the largest value in the size class array
+// of internal/runtime/gc whose symbol is name, if name is one of them.
+//
+// TODO: The upper bound should be based on some global constant IP analysis instead of hard coding here.
+// For now these values must be in sync with internal/runtime/gc/sizeclasses.go, or with
+// sizeclasses_14.go for GOEXPERIMENT=pageshift14. Also see TestSizeClassArrayUpperLimit.
+// The size classes are selected by the experiments of the package being compiled,
+// not those the compiler was built with, so this cannot use internal/runtime/gc directly.
+func sizeClassArrayUpperLimit(name string) (uint64, bool) {
+	switch name {
+	case "internal/runtime/gc.SizeToSizeClass8":
+		if buildcfg.Experiment.PageShift14 {
+			return 34, true
+		}
+		return 32, true
+	case "internal/runtime/gc.SizeToSizeClass128":
+		if buildcfg.Experiment.PageShift14 {
+			return 70, true
+		}
+		return 67, true
+	case "internal/runtime/gc.SizeClassToSize":
+		return 32768, true
+	default:
+	}
+	return 0, false
+}
+
 // isCleanExt reports whether v is the result of a value-preserving
 // sign or zero extension.
 func getGlobalConstArrayUpperLimit(ld *Value) (uint64, bool) {
@@ -3099,18 +3127,7 @@ func getGlobalConstArrayUpperLimit(ld *Value) (uint64, bool) {
 	if !ok {
 		return 0, false
 	}
-	// TODO: The upper bound should be based on some global constant IP analysis instead of hard coding here.
-	// For now these values must be in sync with internal/runtime/gc/sizeclasses.go.
-	switch lsym.Name {
-	case "internal/runtime/gc.SizeToSizeClass8":
-		return 32, true
-	case "internal/runtime/gc.SizeToSizeClass128":
-		return 67, true
-	case "internal/runtime/gc.SizeClassToSize":
-		return 32768, true
-	default:
-	}
-	return 0, false
+	return sizeClassArrayUpperLimit(lsym.Name)
 }
 
 func isCleanExt(v *Value) bool {

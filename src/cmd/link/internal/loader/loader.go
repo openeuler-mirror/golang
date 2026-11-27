@@ -2212,6 +2212,13 @@ func (l *Loader) Preload(localSymVersion int, f *bio.Reader, lib *sym.Library, u
 		log.Fatalf("link: unlinkable object (from package %s) - compiler requires -p flag", lib.Pkg)
 	}
 
+	// With -mappingsymbol the FuncInfo of every function carries its
+	// literal pool information, which the linker reads; an object
+	// compiled or assembled without -mappingsymbol does not have it.
+	if goobj.EnableMappingSymbols && !r.MapSyms() {
+		log.Fatalf("link: object (from package %s) was built without -mappingsymbol; pass -mappingsymbol to the compiler, the assembler and the linker together, for example with 'go build -mappingsymbol'", lib.Pkg)
+	}
+
 	// Autolib
 	lib.Autolib = append(lib.Autolib, r.Autolib()...)
 

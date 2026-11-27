@@ -12,7 +12,9 @@ import (
 	"internal/runtime/gc/scan"
 	"math/bits"
 	"math/rand/v2"
+	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"unsafe"
@@ -51,6 +53,47 @@ func testScanSpanPacked(t *testing.T, scanF scanFunc) {
 			t.Errorf("want scanned pointers %d, got %d", bufR[:nR], bufF[:nF])
 		}
 	})
+
+	// Random object masks at several densities. testObjs only marks
+	// one or two objects at a time, which never exercises several
+	// non-empty frames in a row. Also zero some words so that nil
+	// filtering is exercised.
+	for i := range mem {
+		if rnd.IntN(5) == 0 {
+			mem[i] = 0
+		}
+	}
+	for sizeClass := range gc.NumSizeClasses {
+		if sizeClass == 0 {
+			continue
+		}
+		size := uintptr(gc.SizeClassToSize[sizeClass])
+		if size > gc.MinSizeForMallocHeader {
+			break
+		}
+		nObj := int(uintptr(gc.SizeClassToNPages[sizeClass]) * gc.PageSize / size)
+		for _, pct := range []int{10, 50, 100} {
+			t.Run(fmt.Sprintf("size=%d/random/pct=%d", size, pct), func(t *testing.T) {
+				for range 20 {
+					var objs gc.ObjMask
+					for _, i := range rnd.Perm(nObj)[:nObj*pct/100] {
+						objs[i/goarch.PtrBits] |= 1 << (i % goarch.PtrBits)
+					}
+					nF := scanF(unsafe.Pointer(&mem[0]), &bufF[0], &objs, uintptr(sizeClass), &ptrs)
+					nR := scanR(unsafe.Pointer(&mem[0]), &bufR[0], &objs, uintptr(sizeClass), &ptrs)
+					if nR != nF {
+						t.Errorf("objs %x: want %d count, got %d", objs, nR, nF)
+					} else if !slices.Equal(bufF[:nF], bufR[:nR]) {
+						t.Errorf("objs %x: want scanned pointers %d, got %d", objs, bufR[:nR], bufF[:nF])
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestScanSpanPackedSparseEmu(t *testing.T) {
+	testScanSpanPacked(t, scan.ScanSpanPackedSparseEmu)
 }
 
 func testObjs(t *testing.T, f func(t *testing.T, sizeClass int, objMask *gc.ObjMask)) {
@@ -91,6 +134,30 @@ func BenchmarkScanSpanPacked(b *testing.B) {
 
 func benchmarkCacheSizes(b *testing.B, fn func(b *testing.B, heapPages int)) {
 	cacheSizes := dataCacheSizes()
+	if len(cacheSizes) == 0 {
+		// Cache size detection is unavailable on this platform (e.g.
+		// arm64 linux). Fall back to Kunpeng 950 (HIP12) cache sizes:
+		// L1d 64 KiB, L2 1 MiB (both per-core private), L3 ~23 MiB.
+		cacheSizes = []uintptr{64 << 10, 1 << 20, 23 << 20}
+	}
+	// The "ram" level sizes the working set at 1.5x the last cache level,
+	// which can still be cache-resident on CPUs with large distributed
+	// last-level caches (KP950: 24 x 23 MiB shared). SCANBENCH_EXTRA_MB
+	// appends an extra pseudo cache level so the ram level lands in DRAM
+	// for real (e.g. SCANBENCH_EXTRA_MB=1400 -> ram level ~2.1 GiB).
+	if v := os.Getenv("SCANBENCH_EXTRA_MB"); v != "" {
+		mb, err := strconv.Atoi(v)
+		last := cacheSizes[len(cacheSizes)-1]
+		switch {
+		case err != nil || mb <= 0:
+			b.Fatalf("invalid SCANBENCH_EXTRA_MB=%q: want a positive number of MiB", v)
+		case uint64(mb) > uint64(^uintptr(0)>>20):
+			b.Fatalf("SCANBENCH_EXTRA_MB=%d is too large for this platform", mb)
+		case uintptr(mb)<<20 <= last:
+			b.Fatalf("SCANBENCH_EXTRA_MB=%d must be larger than the last cache level (%d MiB)", mb, last>>20)
+		}
+		cacheSizes = append(cacheSizes, uintptr(mb)<<20)
+	}
 	b.Run("cache=tiny/pages=1", func(b *testing.B) {
 		fn(b, 1)
 	})
@@ -150,23 +217,32 @@ func benchmarkScanSpanPacked(b *testing.B, nPages int, sizeClass int) {
 	// Create the scan buffer.
 	buf := make([]uintptr, gc.PageWords)
 
-	// Sweep from 0 marks to all marks. We'll use the same marks for each page
-	// because I don't think that predictability matters.
+	// Sweep from 0 marks to all marks. At each density, cycle through a
+	// pool of random masks rather than reusing one for every call: which
+	// frames of a span are non-empty is effectively random at medium
+	// densities, and a kernel that branches around empty frames pays a
+	// mispredict on most of them, but with a single reused mask the
+	// branch predictor learns the pattern and hides that cost.
 	objBytes := uintptr(gc.SizeClassToSize[sizeClass])
 	nObj := gc.PageSize / objBytes
-	markOrder := rnd.Perm(int(nObj))
 	const steps = 11
+	// The pool must be large enough that one cycle through it,
+	// nMaskSets*gc.PageWords/8 per-frame branch outcomes, is far longer
+	// than any branch history, but small enough to stay in cache, so that
+	// the benchmark doesn't measure misses on the masks themselves. At
+	// 256 masks it is 32 KiB, which fits in L1 on cores with a 64 KiB L1D
+	// and in L2 on everything else.
+	const nMaskSets = 256
 	for i := 0; i < steps; i++ {
 		frac := float64(i) / float64(steps-1)
 		// Set frac marks.
-		nMarks := int(float64(len(markOrder))*frac + 0.5)
-		var objMarks gc.ObjMask
-		for _, mark := range markOrder[:nMarks] {
-			objMarks[mark/goarch.PtrBits] |= 1 << (mark % goarch.PtrBits)
-		}
-		greyClusters := 0
-		for page := range ptrs {
-			greyClusters += countGreyClusters(sizeClass, &objMarks, &ptrs[page])
+		nMarks := int(float64(nObj)*frac + 0.5)
+		var objMarksSet [nMaskSets]gc.ObjMask
+		for s := range objMarksSet {
+			markOrder := rnd.Perm(int(nObj))
+			for _, mark := range markOrder[:nMarks] {
+				objMarksSet[s][mark/goarch.PtrBits] |= 1 << (mark % goarch.PtrBits)
+			}
 		}
 
 		// Report MB/s of how much memory they're actually hitting. This assumes
@@ -179,21 +255,52 @@ func benchmarkScanSpanPacked(b *testing.B, nPages int, sizeClass int) {
 		//
 		// TODO: Should there be a separate measure where we don't expand to
 		// cache lines?
-		avgBytes := int64(greyClusters) * int64(cpu.CacheLineSize) / int64(len(ptrs))
+		//
+		// Average over nMaskSets (page, mask) pairs rather than every
+		// combination, which would scale with nPages*nMaskSets.
+		greyClusters := 0
+		for s := range objMarksSet {
+			page := pageOrder[s%len(pageOrder)]
+			greyClusters += countGreyClusters(sizeClass, &objMarksSet[s], &ptrs[page])
+		}
+		avgBytes := int64(greyClusters) * int64(cpu.CacheLineSize) / int64(nMaskSets)
 
 		b.Run(fmt.Sprintf("pct=%d", int(100*frac)), func(b *testing.B) {
+			mode := scan.SelectSpanScan(uintptr(sizeClass), nMarks, int(nObj))
 			b.Run("impl=Reference", func(b *testing.B) {
 				b.SetBytes(avgBytes)
 				for i := range b.N {
 					page := pageOrder[i%len(pageOrder)]
-					scan.ScanSpanPackedReference(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], &objMarks, uintptr(sizeClass), &ptrs[page])
+					objMarks := &objMarksSet[i%nMaskSets]
+					scan.ScanSpanPackedReference(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], objMarks, uintptr(sizeClass), &ptrs[page])
 				}
 			})
 			b.Run("impl=Go", func(b *testing.B) {
 				b.SetBytes(avgBytes)
 				for i := range b.N {
 					page := pageOrder[i%len(pageOrder)]
-					scan.ScanSpanPackedGo(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], &objMarks, uintptr(sizeClass), &ptrs[page])
+					objMarks := &objMarksSet[i%nMaskSets]
+					scan.ScanSpanPackedGo(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], objMarks, uintptr(sizeClass), &ptrs[page])
+				}
+			})
+			b.Run("impl=Sparse", func(b *testing.B) {
+				b.SetBytes(avgBytes)
+				for i := range b.N {
+					page := pageOrder[i%len(pageOrder)]
+					objMarks := &objMarksSet[i%nMaskSets]
+					scan.ScanSpanPackedSparseEmu(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], objMarks, uintptr(sizeClass), &ptrs[page])
+				}
+			})
+			b.Run("impl=Routed", func(b *testing.B) {
+				b.SetBytes(avgBytes)
+				for i := range b.N {
+					page := pageOrder[i%len(pageOrder)]
+					objMarks := &objMarksSet[i%nMaskSets]
+					if mode == scan.SpanScanScalar {
+						scan.ScanSpanPackedSparseEmu(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], objMarks, uintptr(sizeClass), &ptrs[page])
+					} else {
+						scan.ScanSpanPacked(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], objMarks, uintptr(sizeClass), &ptrs[page])
+					}
 				}
 			})
 			if scan.HasFastScanSpanPacked() {
@@ -201,7 +308,8 @@ func benchmarkScanSpanPacked(b *testing.B, nPages int, sizeClass int) {
 					b.SetBytes(avgBytes)
 					for i := range b.N {
 						page := pageOrder[i%len(pageOrder)]
-						scan.ScanSpanPacked(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], &objMarks, uintptr(sizeClass), &ptrs[page])
+						objMarks := &objMarksSet[i%nMaskSets]
+						scan.ScanSpanPacked(unsafe.Pointer(&mem[gc.PageWords*page]), &buf[0], objMarks, uintptr(sizeClass), &ptrs[page])
 					}
 				})
 			}

@@ -6,6 +6,7 @@ package main
 
 import (
 	"fmt"
+	"internal/goexperiment"
 	"math"
 	"os"
 	"runtime"
@@ -148,8 +149,9 @@ func GCPhys() {
 		// The total amount of memory we're willing to allocate.
 		allocTotal = 32 << 20
 
-		// The page cache could hide 64 8-KiB pages from the scavenger today.
-		maxPageCache = (8 << 10) * 64
+		// The page cache could hide 64 runtime pages from the scavenger
+		// today. Those are 8 KiB, or 16 KiB with GOEXPERIMENT=pageshift14.
+		maxPageCache = (8 << 10 << goexperiment.PageShift14Int) * 64
 	)
 
 	// How big the allocations are needs to depend on the page size.

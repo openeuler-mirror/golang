@@ -2421,3 +2421,130 @@ func checkMappingSymbolPositions(t *testing.T, objfile string) {
 		t.Errorf("last mapping symbol of main.foo is %s, want $x", syms[len(syms)-1].Name)
 	}
 }
+
+// TestTextSplitAlignedFunc checks that with -mappingsymbol a split text
+// section stays consistent when a function in it needs a larger alignment
+// than the default function alignment. The functions below are laid out so
+// that most of them start at an address that is 16 mod 32, with a function
+// aligned to 32 bytes by PCALIGN every 10 functions, and there are enough
+// of them for the text to be split several times between them.
+func TestTextSplitAlignedFunc(t *testing.T) {
+	if runtime.GOARCH != "arm64" {
+		t.Skip("skipping arm64 only test")
+	}
+	switch runtime.GOOS {
+	case "darwin", "ios", "windows":
+		t.Skip("skipping test: mapping symbols are only generated for ELF")
+	}
+	testenv.MustHaveGoBuild(t)
+	testenv.MustHaveCGO(t) // this test requires -linkmode=external
+	t.Parallel()
+
+	const nfuncs = 300
+	var gosrc, asmsrc strings.Builder
+	gosrc.WriteString("package main\n\n")
+	asmsrc.WriteString("#include \"textflag.h\"\n")
+	for i := range nfuncs {
+		fmt.Fprintf(&gosrc, "func f%d()\n", i)
+		fmt.Fprintf(&asmsrc, "\nTEXT ·f%d(SB), NOSPLIT|NOFRAME, $0-0\n", i)
+		// 1024 instructions (4096 bytes), or 1028 instructions (4112
+		// bytes) for the 32-byte aligned functions, so that the
+		// functions after an aligned one start at 16 mod 32.
+		n := 1023
+		if i%10 == 0 {
+			asmsrc.WriteString("\tPCALIGN\t$32\n")
+			n = 1027
+		}
+		for range n {
+			asmsrc.WriteString("\tWORD\t$0xd503201f\n") // NOP
+		}
+		asmsrc.WriteString("\tRET\n")
+	}
+	gosrc.WriteString("\nfunc main() {\n")
+	for i := range nfuncs {
+		fmt.Fprintf(&gosrc, "\tf%d()\n", i)
+	}
+	gosrc.WriteString("}\n")
+
+	tmpdir := t.TempDir()
+	for name, src := range map[string]string{
+		"go.mod":        "module textsplit\n",
+		"main.go":       gosrc.String(),
+		"funcs_arm64.s": asmsrc.String(),
+	} {
+		if err := os.WriteFile(filepath.Join(tmpdir, name), []byte(src), 0666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe := filepath.Join(tmpdir, "main.exe")
+	cmd := testenv.Command(t, testenv.GoToolPath(t), "build", "-mappingsymbol", "-o", exe,
+		"-ldflags=-linkmode=external -debugtextsize=360000 -tmpdir="+tmpdir)
+	cmd.Dir = tmpdir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build failed: %v\n%s", err, out)
+	}
+
+	objfile := filepath.Join(tmpdir, "go.o")
+	checkTextSplitMappingSymbols(t, objfile)
+	checkFuncsInsideSections(t, objfile)
+
+	if out, err := testenv.Command(t, exe).CombinedOutput(); err != nil {
+		t.Errorf("executable failed to run: %v\n%s", err, out)
+	}
+}
+
+// checkFuncsInsideSections checks that every function symbol in the object
+// file emitted by the Go linker lies inside its executable section.
+func checkFuncsInsideSections(t *testing.T, objfile string) {
+	f, err := elf.Open(objfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	symbols, err := f.Symbols()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sym := range symbols {
+		if elf.ST_TYPE(sym.Info) != elf.STT_FUNC || int(sym.Section) <= 0 || int(sym.Section) >= len(f.Sections) {
+			continue
+		}
+		sect := f.Sections[sym.Section]
+		if sect.Flags&elf.SHF_EXECINSTR == 0 {
+			continue
+		}
+		if sym.Value >= sect.Size {
+			t.Errorf("function %s at offset %#x is outside section %s of size %#x", sym.Name, sym.Value, sect.Name, sect.Size)
+		}
+	}
+}
+
+// TestMappingSymbolLinkerOnly checks that passing -mappingsymbol only to the
+// linker reports the objects built without it instead of crashing.
+func TestMappingSymbolLinkerOnly(t *testing.T) {
+	if runtime.GOARCH != "arm64" {
+		t.Skip("skipping arm64 only test")
+	}
+	switch runtime.GOOS {
+	case "darwin", "ios", "windows":
+		t.Skip("skipping test: mapping symbols are only generated for ELF")
+	}
+	testenv.MustHaveGoBuild(t)
+	t.Parallel()
+
+	tmpdir := t.TempDir()
+	src := filepath.Join(tmpdir, "main.go")
+	if err := os.WriteFile(src, []byte("package main\n\nfunc main() { println(\"hello\") }\n"), 0666); err != nil {
+		t.Fatal(err)
+	}
+	cmd := testenv.Command(t, testenv.GoToolPath(t), "build", "-o", filepath.Join(tmpdir, "main.exe"),
+		"-ldflags=-mappingsymbol", src)
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("build succeeded, want an error about -mappingsymbol\n%s", out)
+	}
+	if !strings.Contains(string(out), "was built without -mappingsymbol") || strings.Contains(string(out), "panic:") {
+		t.Errorf("unexpected build output:\n%s", out)
+	}
+}

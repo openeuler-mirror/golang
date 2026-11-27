@@ -18,8 +18,9 @@ type regClass uint8
 const (
 	regClassFixed regClass = iota
 	regClassGP
-	regClassZ
-	regClassK
+	regClassZ // amd64 512-bit vector
+	regClassK // amd64 predicate mask
+	regClassV // arm64 128-bit vector
 
 	numRegClasses
 
@@ -41,6 +42,8 @@ func (l locReg) LocString() string {
 		return fmt.Sprintf("Z%d", l.reg)
 	case regClassK:
 		return fmt.Sprintf("K%d", l.reg)
+	case regClassV:
+		return fmt.Sprintf("V%d", l.reg)
 	}
 	panic("bad register class")
 }
@@ -106,7 +109,31 @@ const (
 )
 
 var fixedRegs = []string{regSB: "SB", regFP: "FP"}
-var gpRegs = []string{"AX", "BX", "CX", "DI", "SI", "R8", "R9", "R10", "R11"} // ABI argument order
+
+// gpRegs is the general-purpose register set of the current
+// architecture, in ABI argument order. See setArch.
+var gpRegs = gpRegsAMD64
+
+var gpRegsAMD64 = []string{"AX", "BX", "CX", "DI", "SI", "R8", "R9", "R10", "R11"} // ABI argument order
+
+// gpRegsARM64 stops at R15 to stay clear of the platform register
+// (R18), closure context (R26), the assembler's scratch register
+// (R27), and g (R28).
+var gpRegsARM64 = []string{"R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"}
+
+// setArch selects the register naming for the architecture being
+// compiled. Compilation is single-threaded, so this is package state
+// rather than plumbed through every LocString.
+func setArch(arch string) {
+	switch arch {
+	case "amd64":
+		gpRegs = gpRegsAMD64
+	case "arm64":
+		gpRegs = gpRegsARM64
+	default:
+		fatalf("unsupported arch %q", arch)
+	}
+}
 
 type regSet struct {
 	inUse [numRegClasses]uint32
@@ -253,7 +280,7 @@ func (fn *Func) assignLocs() map[*op]loc {
 			}
 			assign(o, nil) // no location
 			// TODO: argZ should start at 0.
-			argGP, argZ := 0, 1
+			argGP, argZ, argV := 0, 1, 0
 			for _, arg := range o.args {
 				switch arg.kind.reg {
 				default:
@@ -264,6 +291,9 @@ func (fn *Func) assignLocs() map[*op]loc {
 				case regClassZ:
 					assign(canon[arg], locReg{regClassZ, argZ})
 					argZ++
+				case regClassV:
+					assign(canon[arg], locReg{regClassV, argV})
+					argV++
 				}
 			}
 		case "imm":
@@ -328,6 +358,10 @@ func (fn *Func) assignLocs() map[*op]loc {
 		case regClassK:
 			if num >= 8 {
 				panic("out of K regs")
+			}
+		case regClassV:
+			if num >= 32 {
+				panic("out of V regs")
 			}
 		}
 		loc := locReg{cls, num}

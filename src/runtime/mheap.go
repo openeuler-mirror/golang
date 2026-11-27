@@ -26,7 +26,10 @@ const (
 	minPhysPageSize = 4096
 
 	// maxPhysPageSize is the maximum page size the runtime supports.
-	maxPhysPageSize = 512 << 10
+	//
+	// It scales with the runtime page size so that maxPagesPerPhysPage
+	// stays the same under GOEXPERIMENT=pageshift14.
+	maxPhysPageSize = 512 << (10 + goexperiment.PageShift14Int)
 
 	// maxPhysHugePageSize sets an upper-bound on the maximum huge page size
 	// that the runtime supports.

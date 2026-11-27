@@ -6,6 +6,7 @@ package test
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"internal/testenv"
 	"os"
@@ -272,6 +273,85 @@ func TestPGOPreprocessDevirtualize(t *testing.T) {
 	}
 
 	testPGODevirtualize(t, dir, want, nowant, preProfFileName)
+}
+
+// TestPGODevirtualizeInline tests that PGO devirtualization is preserved when
+// the function containing the devirtualized call is inlined into its caller.
+// See go.dev/issue/62245.
+func TestPGODevirtualizeInline(t *testing.T) {
+	testenv.MustHaveGoRun(t)
+
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srcDir := filepath.Join(wd, "testdata", "pgo", "devirtualizeinline")
+	dir := t.TempDir()
+
+	for _, file := range []string{"devirt.go", "devirt_test.go", "devirt.pprof.node_map"} {
+		if err := copyFile(filepath.Join(dir, file), filepath.Join(srcDir, file)); err != nil {
+			t.Fatalf("copying %s: %v", file, err)
+		}
+	}
+
+	const pkg = "example.com/pgo/devirtualizeinline"
+	goMod := fmt.Sprintf("module %s\n\ngo 1.21\n", pkg)
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(goMod), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	profile := filepath.Join(dir, "devirt.pprof.node_map")
+	gcflag := fmt.Sprintf("-gcflags=-m=2 -pgoprofile=%s -d=pgodebug=3", profile)
+	out := filepath.Join(dir, "test.exe")
+	// Only build the test binary here; it is run once below.
+	cmd := testenv.CleanCmdEnv(testenv.Command(t, testenv.GoToolPath(t), "test", "-c", "-o", out, gcflag, "."))
+	cmd.Dir = dir
+	exp := "pgodevirtinline"
+	if e := os.Getenv("GOEXPERIMENT"); e != "" {
+		exp = e + "," + exp
+	}
+	cmd.Env = append(cmd.Env, "GOEXPERIMENT="+exp)
+	b, err := cmd.CombinedOutput()
+	t.Logf("PGO build output:\n%s", b)
+	if err != nil {
+		t.Fatalf("PGO build failed: %v", err)
+	}
+
+	// The first rewrite updates wrapper's normal body. The second rewrite
+	// must update the body decoded while inlining wrapper into loop.
+	devirtualized := regexp.MustCompile(`PGO devirtualizing interface call .* to Hot\.Work`)
+	if got := len(devirtualized.FindAll(b, -1)); got != 2 {
+		t.Errorf("PGO devirtualized call count got %d want 2", got)
+	}
+	if !bytes.Contains(b, []byte("inlining call to wrapper")) {
+		t.Errorf("wrapper was not inlined")
+	}
+	functionDevirtualized := regexp.MustCompile(`PGO devirtualizing function call .* to HotFunc`)
+	if got := len(functionDevirtualized.FindAll(b, -1)); got != 2 {
+		t.Errorf("PGO function devirtualized call count got %d want 2", got)
+	}
+	if !bytes.Contains(b, []byte("inlining call to funcWrapper")) {
+		t.Errorf("funcWrapper was not inlined")
+	}
+
+	// pgodebug=3 emits one JSON CallStat for each call in an original
+	// function body. Replaying devirtualization on inline copies must not
+	// emit ambiguous duplicate records whose Caller is the original function
+	// but whose Pos is the outermost inline position.
+	for _, caller := range []string{
+		`"Caller":"example.com/pgo/devirtualizeinline.wrapper"`,
+		`"Caller":"example.com/pgo/devirtualizeinline.funcWrapper"`,
+	} {
+		if got := bytes.Count(b, []byte(caller)); got != 1 {
+			t.Errorf("CallStat count for %s got %d want 1", caller, got)
+		}
+	}
+
+	cmd = testenv.CleanCmdEnv(testenv.Command(t, out))
+	cmd.Dir = dir
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("running PGO binary: %v\n%s", err, b)
+	}
 }
 
 // Regression test for https://go.dev/issue/65615. If a target function changes

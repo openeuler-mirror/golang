@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//go:build amd64
+//go:build amd64 && !goexperiment.pageshift14
 
 package scan_test
 
@@ -16,4 +16,11 @@ func TestExpandAVX512(t *testing.T) {
 		t.Skip("no AVX512")
 	}
 	testExpand(t, scan.ExpandAVX512)
+}
+
+func BenchmarkExpandAVX512(b *testing.B) {
+	if !scan.CanAVX512() {
+		b.Skip("no AVX512")
+	}
+	benchmarkExpand(b, scan.ExpandAVX512)
 }

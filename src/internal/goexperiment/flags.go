@@ -161,4 +161,40 @@ type Flags struct {
 
 	// Kunpeng malloc prefetch optimization.
 	PrefetchMalloc bool
+
+	// PageShift14 enables 16 KiB runtime pages on arm64. Off by default.
+	PageShift14 bool
+
+	// MemEqualOpt enables the restructured arm64 memequal for small
+	// sizes (CL 798720). arm64 only, off by default.
+	MemEqualOpt bool
+
+	// AlignHotLoop enables hot loop header alignment on arm64: loop
+	// headers selected by -d=alignhot are aligned to the 32-byte
+	// instruction-fetch window via PCALIGNMAX. Off by default because
+	// alignment is not helpful on some arm64 cores (e.g. Apple Silicon);
+	// default arm64 builds are unchanged.
+	AlignHotLoop bool
+
+	// FetchGroupAlign pads hot loops so that post-CALL dependent
+	// instruction pairs do not straddle 32B fetch-group boundaries
+	// (Kunpeng fetch-group phase alignment). arm64 only, off by default.
+	FetchGroupAlign bool
+
+	// PGODevirtInline replays PGO devirtualization on local function
+	// bodies decoded for inlining (go.dev/issue/62245). Off by default.
+	PGODevirtInline bool
+
+	// GreenTea16B enables the Green Tea sparse-scan collect pass
+	// specialized for 16-byte objects. Off by default.
+	GreenTea16B bool
+
+	// GreenTeaRoute routes Green Tea span scans on arm64 between the
+	// scalar loop and the NEON kernel by size class and marked-object
+	// density. arm64 only, off by default (scalar only).
+	GreenTeaRoute bool
+
+	// GreenTeaPrefetch prefetches the next objects and span metadata
+	// that Green Tea marking reads on arm64. Off by default.
+	GreenTeaPrefetch bool
 }

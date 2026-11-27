@@ -7036,8 +7036,38 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 			// adds slightly less to the (PGO-compiled) binary size.
 			hotAlign = 64
 			hotRequire = 31
+		case "arm64":
+			// Kunpeng hip12 (KP950) has a 32-byte instruction-fetch
+			// window (measured); a hot loop header whose back-edge
+			// compare+branch pair straddles a window boundary pays
+			// ~+1.45 cycles per entry, which a wide out-of-order core
+			// cannot hide. Aligning the header to 32B removes that
+			// cost. hotRequire=16 pays only shallow padding (at most
+			// half a window): deep pads that fix nothing were measured
+			// to cause the large branch-predictor-aliasing regressions.
+			// Gated behind GOEXPERIMENT=alignhotloop and off by default,
+			// since alignment is not helpful on some other arm64 cores
+			// (e.g. Apple Silicon), so default arm64 builds are unchanged.
+			if buildcfg.Experiment.AlignHotLoop {
+				hotAlign = 32
+				hotRequire = 16
+			}
 		}
 	}
+	alignHotLoopLog := 0
+	alignHotLoopCount := 0
+	if buildcfg.Experiment.AlignHotLoop && hotAlign > 0 && base.Debug.AlignHotLoopLog > 0 {
+		alignHotLoopLog = base.Debug.AlignHotLoopLog
+	}
+	if alignHotLoopLog > 1 {
+		fmt.Printf("alignhotloop: processing function %s\n", f.Name)
+	}
+
+	// fetchgroupalign (arm64): pad loops so that post-CALL dependent
+	// instruction pairs do not straddle 32B fetch-group boundaries.
+	// Mode 1 processes PGO-hot loop headers marked below; mode 2
+	// (-d fetchgroupalign=2) processes all loops containing calls.
+	fetchPadMode := base.Ctxt.FetchGroupAlign
 
 	// Emit basic blocks
 	for i, b := range f.Blocks {
@@ -7054,6 +7084,19 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 			p := s.pp.Prog(obj.APCALIGNMAX)
 			p.From.SetConst(hotAlign)
 			p.To.SetConst(hotRequire)
+			if alignHotLoopLog > 0 {
+				alignHotLoopCount++
+				if alignHotLoopLog > 1 {
+					fmt.Printf("alignhotloop: aligning PGO-hot loop header block b%d to %d bytes (require %d)\n", b.ID, hotAlign, hotRequire)
+				}
+			}
+		}
+
+		if fetchPadMode == 1 && b.Hotness&ssa.HotPgoInitial == ssa.HotPgoInitial {
+			// Mark PGO-hot loop headers; the arm64 assembler computes and
+			// applies the actual padding (fetchgroupalign).
+			p := s.pp.Prog(obj.AFETCHPAD)
+			p.From.SetConst(-1)
 		}
 
 		s.bstart[b.ID] = s.pp.Next
@@ -7177,6 +7220,9 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 			}
 		}
 	}
+	if alignHotLoopLog > 0 && (alignHotLoopCount > 0 || alignHotLoopLog > 1) {
+		fmt.Printf("alignhotloop: completed optimization for function %s, applied %d loop header alignments\n", f.Name, alignHotLoopCount)
+	}
 	if f.Blocks[len(f.Blocks)-1].Kind == ssa.BlockExit {
 		// We need the return address of a panic call to
 		// still be inside the function in question. So if
@@ -7222,7 +7268,7 @@ func genssa(f *ssa.Func, pp *objw.Progs) {
 		// inline marks.
 		for p := s.pp.Text; p != nil; p = p.Link {
 			if p.As == obj.ANOP || p.As == obj.AFUNCDATA || p.As == obj.APCDATA || p.As == obj.ATEXT ||
-				p.As == obj.APCALIGN || p.As == obj.APCALIGNMAX || Arch.LinkArch.Family == sys.Wasm {
+				p.As == obj.APCALIGN || p.As == obj.APCALIGNMAX || p.As == obj.AFETCHPAD || Arch.LinkArch.Family == sys.Wasm {
 				// Don't use 0-sized instructions as inline marks, because we need
 				// to identify inline mark instructions by pc offset.
 				// (Some of these instructions are sometimes zero-sized, sometimes not.

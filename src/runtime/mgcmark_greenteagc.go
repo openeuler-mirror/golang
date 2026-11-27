@@ -38,6 +38,7 @@ package runtime
 
 import (
 	"internal/goarch"
+	"internal/goexperiment"
 	"internal/runtime/atomic"
 	"internal/runtime/gc"
 	"internal/runtime/gc/scan"
@@ -64,11 +65,21 @@ const doubleCheckGreenTea = false
 // the span for queuing. This avoids the need to look at the mspan when
 // scanning.
 type spanInlineMarkBits struct {
-	scans [63]uint8         // scanned bits.
-	owned spanScanOwnership // see the comment on spanScanOwnership.
-	marks [63]uint8         // mark bits.
+	scans [spanInlineMarkBitsLen]uint8 // scanned bits.
+	owned spanScanOwnership            // see the comment on spanScanOwnership.
+	marks [spanInlineMarkBitsLen]uint8 // mark bits.
 	class spanClass
 }
+
+// spanInlineMarkBitsLen is the length of the scans and marks bitmaps in
+// spanInlineMarkBits.
+//
+// A span with inline mark bits is exactly one page and holds objects of
+// at least 16 bytes, so one bit per 16 bytes of the page is enough for
+// each bitmap. The last byte of each bitmap is given up for owned and
+// class respectively. With GOEXPERIMENT=pageshift14, the init function in
+// mgcmark_greenteagc_pageshift14.go checks these assumptions.
+const spanInlineMarkBitsLen = gc.PageSize/16/8 - 1
 
 // spanScanOwnership indicates whether some thread has acquired
 // the span for scanning, and whether there has been one or more
@@ -135,7 +146,7 @@ func (imb *spanInlineMarkBits) init(class spanClass, needzero bool) {
 		// Use memclrNoHeapPointers to avoid having the compiler make a worse
 		// decision. We know that imb is both aligned and a nice power-of-two
 		// size that works well for wider SIMD instructions. The compiler likely
-		// has no idea that imb is aligned to 128 bytes.
+		// has no idea that imb is aligned to its size.
 		memclrNoHeapPointers(unsafe.Pointer(imb), unsafe.Sizeof(spanInlineMarkBits{}))
 	}
 	imb.class = class
@@ -297,6 +308,11 @@ func tryDeferToSpanScan(p uintptr, gcw *gcWork) bool {
 
 	// Queue up the pointer (as a representative for its span).
 	if q.tryAcquire() {
+		if goexperiment.GreenTeaPrefetch {
+			// The object is scanned when the span is dequeued; start
+			// loading it now, while its address is at hand.
+			sys.Prefetch(base + uintptr(objIndex)*uintptr(gc.SizeClassToSize[q.class.sizeclass()]))
+		}
 		if gcw.spanq.put(makeObjPtr(base, objIndex)) {
 			if gcphase == _GCmark {
 				// This is intentionally racy; the bit set here might get
@@ -842,6 +858,9 @@ func (p objptr) objIndex() uint16 {
 // scanSpan scans objects indicated marks&^scans and then scans those objects,
 // queuing the resulting pointers into gcw.
 func scanSpan(p objptr, gcw *gcWork) {
+	if goexperiment.GreenTeaPrefetch {
+		gcw.spanq.prefetchNext()
+	}
 	spanBase := p.spanBase()
 	imb := spanInlineMarkBitsFromBase(spanBase)
 	spanclass := imb.class
@@ -889,7 +908,20 @@ func scanSpan(p objptr, gcw *gcWork) {
 	// Check if we have enough density to make a dartboard scan
 	// worthwhile. If not, just do what scanobject does, but
 	// localized to the span, using the dartboard.
-	if !scan.HasFastScanSpanPacked() || objsMarked < int(nelems/8) {
+	if goexperiment.GreenTeaRoute {
+		scanMode := scan.SelectSpanScan(uintptr(spanclass.sizeclass()), objsMarked, int(nelems))
+		if scanMode == scan.SpanScanScalar {
+			if debug.gctrace > 1 {
+				gcw.stats[spanclass.sizeclass()].spansSparseScanned++
+				gcw.stats[spanclass.sizeclass()].spanObjsSparseScanned += uint64(objsMarked)
+			}
+			scanObjectsSmall(spanBase, elemsize, nelems, gcw, &toScan)
+			return
+		}
+		if scanMode == scan.SpanScanNEON && debug.gctrace > 1 {
+			gcw.stats[spanclass.sizeclass()].recordNEONScan(objsMarked)
+		}
+	} else if !scan.HasFastScanSpanPacked() || objsMarked < int(nelems/8) {
 		if debug.gctrace > 1 {
 			gcw.stats[spanclass.sizeclass()].spansSparseScanned++
 			gcw.stats[spanclass.sizeclass()].spanObjsSparseScanned += uint64(objsMarked)
@@ -1013,35 +1045,39 @@ func scanObjectSmall(spanBase, b, objSize uintptr, gcw *gcWork) {
 }
 
 func scanObjectsSmall(base, objSize uintptr, elems uint16, gcw *gcWork, scans *gc.ObjMask) {
-	nptrs := 0
-	for i, bits := range scans {
-		if i*(goarch.PtrSize*8) > int(elems) {
-			break
-		}
-		n := sys.OnesCount64(uint64(bits))
-		hbitsBase, _ := spanHeapBitsRange(base, gc.PageSize, objSize)
-		hbits := (*byte)(unsafe.Pointer(hbitsBase))
-		for range n {
-			j := sys.TrailingZeros64(uint64(bits))
-			bits &^= 1 << j
-
-			b := base + uintptr(i*(goarch.PtrSize*8)+j)*objSize
-			ptrBits := extractHeapBitsSmall(hbits, base, b, objSize)
-			gcw.heapScanWork += int64(sys.Len64(uint64(ptrBits)) * goarch.PtrSize)
-
-			n := sys.OnesCount64(uint64(ptrBits))
+	var nptrs int
+	if goexperiment.GreenTea16B && objSize == 2*goarch.PtrSize {
+		nptrs = scanCollectSmall16(base, elems, gcw, scans)
+	} else {
+		for i, bits := range scans {
+			if i*(goarch.PtrSize*8) > int(elems) {
+				break
+			}
+			n := sys.OnesCount64(uint64(bits))
+			hbitsBase, _ := spanHeapBitsRange(base, gc.PageSize, objSize)
+			hbits := (*byte)(unsafe.Pointer(hbitsBase))
 			for range n {
-				k := sys.TrailingZeros64(uint64(ptrBits))
-				ptrBits &^= 1 << k
-				addr := b + uintptr(k)*goarch.PtrSize
+				j := sys.TrailingZeros64(uint64(bits))
+				bits &^= 1 << j
 
-				// Prefetch addr since we're about to use it. This point for prefetching
-				// was chosen empirically.
-				sys.Prefetch(addr)
+				b := base + uintptr(i*(goarch.PtrSize*8)+j)*objSize
+				ptrBits := extractHeapBitsSmall(hbits, base, b, objSize)
+				gcw.heapScanWork += int64(sys.Len64(uint64(ptrBits)) * goarch.PtrSize)
 
-				// N.B. ptrBuf is always large enough to hold pointers for an entire 1-page span.
-				gcw.ptrBuf[nptrs] = addr
-				nptrs++
+				n := sys.OnesCount64(uint64(ptrBits))
+				for range n {
+					k := sys.TrailingZeros64(uint64(ptrBits))
+					ptrBits &^= 1 << k
+					addr := b + uintptr(k)*goarch.PtrSize
+
+					// Prefetch addr since we're about to use it. This point for prefetching
+					// was chosen empirically.
+					sys.Prefetch(addr)
+
+					// N.B. ptrBuf is always large enough to hold pointers for an entire 1-page span.
+					gcw.ptrBuf[nptrs] = addr
+					nptrs++
+				}
 			}
 		}
 	}
@@ -1058,6 +1094,50 @@ func scanObjectsSmall(base, objSize uintptr, elems uint16, gcw *gcWork, scans *g
 			}
 		}
 	}
+}
+
+// scanCollectSmall16 is the collect pass specialized for two-word (16-byte)
+// objects. Each object covers exactly two pointer words at an even word offset,
+// so its pointer bits require one bitmap read and its two addresses can be
+// collected without a loop.
+func scanCollectSmall16(base uintptr, elems uint16, gcw *gcWork, scans *gc.ObjMask) int {
+	const objSize = 2 * goarch.PtrSize
+	hbitsBase, _ := spanHeapBitsRange(base, gc.PageSize, objSize)
+	hbits := (*byte)(unsafe.Pointer(hbitsBase))
+	nptrs := 0
+	for i, bits := range scans {
+		if i*(goarch.PtrSize*8) > int(elems) {
+			break
+		}
+		n := sys.OnesCount64(uint64(bits))
+		for range n {
+			j := sys.TrailingZeros64(uint64(bits))
+			bits &^= 1 << j
+
+			idx := uintptr(i*(goarch.PtrSize*8) + j)
+			b := base + idx*objSize
+			bitOffset := idx * 2
+			wordIndex := bitOffset / ptrBits
+			shift := bitOffset % ptrBits
+			word := (*uintptr)(unsafe.Pointer(addb(hbits, goarch.PtrSize*wordIndex)))
+			ptrBits := (*word >> shift) & 3
+			gcw.heapScanWork += int64(sys.Len64(uint64(ptrBits)) * goarch.PtrSize)
+
+			if ptrBits&1 != 0 {
+				addr := b
+				sys.Prefetch(addr)
+				gcw.ptrBuf[nptrs] = addr
+				nptrs++
+			}
+			if ptrBits&2 != 0 {
+				addr := b + goarch.PtrSize
+				sys.Prefetch(addr)
+				gcw.ptrBuf[nptrs] = addr
+				nptrs++
+			}
+		}
+	}
+	return nptrs
 }
 
 func extractHeapBitsSmall(hbits *byte, spanBase, addr, elemsize uintptr) uintptr {
@@ -1101,6 +1181,9 @@ func spanPtrMaskUnsafe(spanBase uintptr) *gc.PtrMask {
 }
 
 type sizeClassScanStats struct {
+	// neonScanStats is empty without GOEXPERIMENT=greentearoute. It comes
+	// first so that the empty form adds no trailing padding.
+	neonScanStats
 	spansDenseScanned     uint64 // Spans scanned with ScanSpanPacked.
 	spanObjsDenseScanned  uint64 // Objects scanned with ScanSpanPacked.
 	spansSparseScanned    uint64 // Spans scanned with scanObjectsSmall.
@@ -1119,6 +1202,7 @@ func dumpScanStats() {
 		spansSparseScanned    uint64
 		spanObjsSparseScanned uint64
 		sparseObjsScanned     uint64
+		neon                  neonScanStats
 	)
 	for _, stats := range memstats.lastScanStats {
 		spansDenseScanned += stats.spansDenseScanned
@@ -1126,11 +1210,17 @@ func dumpScanStats() {
 		spansSparseScanned += stats.spansSparseScanned
 		spanObjsSparseScanned += stats.spanObjsSparseScanned
 		sparseObjsScanned += stats.sparseObjsScanned
+		neon.addNEONStats(stats.neonScanStats)
 	}
 	totalObjs := sparseObjsScanned + spanObjsSparseScanned + spanObjsDenseScanned
 	totalSpans := spansSparseScanned + spansDenseScanned
 	print("scan: total ", sparseObjsScanned, "+", spanObjsSparseScanned, "+", spanObjsDenseScanned, "=", totalObjs, " objs")
-	print(", ", spansSparseScanned, "+", spansDenseScanned, "=", totalSpans, " spans\n")
+	if goexperiment.GreenTeaRoute {
+		print(", ", spansSparseScanned, "+", spansDenseScanned, "=", totalSpans, " spans")
+		neon.printNEONStats()
+	} else {
+		print(", ", spansSparseScanned, "+", spansDenseScanned, "=", totalSpans, " spans\n")
+	}
 	for i, stats := range memstats.lastScanStats {
 		if stats == (sizeClassScanStats{}) {
 			continue
@@ -1143,7 +1233,12 @@ func dumpScanStats() {
 			print("scan: class ", gc.SizeClassToSize[i], "B ")
 		}
 		print(stats.sparseObjsScanned, "+", stats.spanObjsSparseScanned, "+", stats.spanObjsDenseScanned, "=", totalObjs, " objs")
-		print(", ", stats.spansSparseScanned, "+", stats.spansDenseScanned, "=", totalSpans, " spans\n")
+		if goexperiment.GreenTeaRoute {
+			print(", ", stats.spansSparseScanned, "+", stats.spansDenseScanned, "=", totalSpans, " spans")
+			stats.printNEONStats()
+		} else {
+			print(", ", stats.spansSparseScanned, "+", stats.spansDenseScanned, "=", totalSpans, " spans\n")
+		}
 	}
 }
 
@@ -1154,6 +1249,7 @@ func (w *gcWork) flushScanStats(dst *[gc.NumSizeClasses]sizeClassScanStats) {
 		dst[i].spansSparseScanned += w.stats[i].spansSparseScanned
 		dst[i].spanObjsSparseScanned += w.stats[i].spanObjsSparseScanned
 		dst[i].sparseObjsScanned += w.stats[i].sparseObjsScanned
+		dst[i].addNEONStats(w.stats[i].neonScanStats)
 	}
 	clear(w.stats[:])
 }
@@ -1249,6 +1345,17 @@ func scanObject(b uintptr, gcw *gcWork) {
 		// now that we can skip scalar portions pretty efficiently?
 		scanSize = addr - b + goarch.PtrSize
 
+		// Prefetch the inline mark bits that tryDeferToSpanScan reads
+		// for the word scanObjectPrefetchWords ahead, whether or not
+		// it is a pointer; prefetching an unmapped address is harmless.
+		if a := addr + scanObjectPrefetchWords*goarch.PtrSize; goexperiment.GreenTeaPrefetch && a < b+n {
+			end := alignDown(*(*uintptr)(unsafe.Pointer(a)), gc.PageSize) + gc.PageSize
+			sys.Prefetch(end - 64)
+			if spanTailMarksBytes > 64 {
+				sys.Prefetch(end - 128)
+			}
+		}
+
 		// Work here is duplicated in scanblock and above.
 		// If you make changes here, make changes there too.
 		obj := *(*uintptr)(unsafe.Pointer(addr))
@@ -1276,5 +1383,42 @@ func scanObject(b uintptr, gcw *gcWork) {
 	gcw.heapScanWork += int64(scanSize)
 	if debug.gctrace > 1 {
 		gcw.stats[s.spanclass.sizeclass()].sparseObjsScanned++
+	}
+}
+
+// scanObjectPrefetchWords is how many words ahead scanObject prefetches
+// the inline mark bits of a pointer target.
+const scanObjectPrefetchWords = 8
+
+// The arm64 prefetches cover these bytes at the end of a span in 64-byte
+// lines: the pointer mask and inline mark bits (256 with 8 KiB pages, 512
+// with 16 KiB pages), and the mark bits alone (64 and 128).
+const (
+	spanTailBytes      = unsafe.Sizeof(spanInlineMarkBits{}) + gc.PageSize/goarch.PtrSize/8
+	spanTailMarksBytes = unsafe.Sizeof(spanInlineMarkBits{}) - unsafe.Offsetof(spanInlineMarkBits{}.marks)
+)
+
+// When prefetching is enabled, the span tail must fit in the prefetched lines.
+const (
+	_ = 512 - goexperiment.GreenTeaPrefetchInt*spanTailBytes
+	_ = 128 - goexperiment.GreenTeaPrefetchInt*spanTailMarksBytes
+)
+
+// prefetchNext prefetches the inline mark bits and pointer mask at the end
+// of the next span in the local queue, which scanSpan reads first.
+func (q *spanQueue) prefetchNext() {
+	if q.tail == q.head {
+		return
+	}
+	end := q.ring[q.head%uint32(len(q.ring))].spanBase() + gc.PageSize
+	sys.Prefetch(end - 64)
+	sys.Prefetch(end - 128)
+	sys.Prefetch(end - 192)
+	sys.Prefetch(end - 256)
+	if spanTailBytes > 256 {
+		sys.Prefetch(end - 320)
+		sys.Prefetch(end - 384)
+		sys.Prefetch(end - 448)
+		sys.Prefetch(end - 512)
 	}
 }

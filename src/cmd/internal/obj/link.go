@@ -427,6 +427,7 @@ const (
 	ANOP
 	APCALIGN
 	APCALIGNMAX // currently x86, amd64 and arm64
+	AFETCHPAD   // arm64: NOP padding to fix fetch-group phase of post-CALL dependent pairs (GOEXPERIMENT=fetchgroupalign)
 	APCDATA
 	ARET
 	AGETCALLERPC
@@ -1176,6 +1177,8 @@ type Link struct {
 	Debugpcln            string
 	AArch64LdSt          string
 	AArch64LdStLog       int
+	FetchGroupAlign      int32 // 0=off, 1=PGO-marked hot loops only, 2=all loops with calls (arm64, GOEXPERIMENT=fetchgroupalign)
+	FetchGroupAlignLog   int
 	Flag_shared          bool
 	Flag_dynlink         bool
 	Flag_linkshared      bool

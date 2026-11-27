@@ -510,7 +510,7 @@ func tinyStub(size uintptr, typ *_type, needzero bool) (unsafe.Pointer, uintptr)
 // TODO(matloob): Should we let the go compiler inline this instead of using mkmalloc?
 // We won't be able to use elemsize_ but that's probably ok.
 func nextFreeFastTiny(span *mspan) gclinkptr {
-	const nbytes = 8192
+	const nbytes = pageSize
 	const nelems = uint16((nbytes - unsafe.Sizeof(spanInlineMarkBits{})) / elemsize_)
 	var nextFreeFastResult gclinkptr
 	if span.allocCache != 0 {

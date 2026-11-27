@@ -14,6 +14,8 @@ func TestNoChange(t *testing.T) {
 	classes := makeClasses()
 	sizeToSizeClass := makeSizeToSizeClass(classes)
 
+	checkSizeClassesFile(t, classes)
+
 	outfile := "../malloc_generated.go"
 	want, err := os.ReadFile(outfile)
 	if err != nil {
@@ -32,5 +34,29 @@ func TestNoChange(t *testing.T) {
 	gotTable := mustFormat(generateTable(sizeToSizeClass))
 	if !bytes.Equal(wanttable, gotTable) {
 		t.Fatalf("want:\n%s\ngot:\n%s\n", withLineNumbers(wanttable), withLineNumbers(gotTable))
+	}
+}
+
+func TestNoChangePageShift14(t *testing.T) {
+	setPageShift(14)
+	defer setPageShift(defaultPageShift)
+
+	classes := makeClasses()
+	checkSizeClassesFile(t, classes)
+	if err := checkSharedMallocs(classes, makeSizeToSizeClass(classes)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkSizeClassesFile(t *testing.T, classes []class) {
+	t.Helper()
+	file := sizeClassesFile()
+	want, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := mustFormat(generateSizeClasses(classes))
+	if !bytes.Equal(want, got) {
+		t.Fatalf("%s is out of date; want:\n%s\ngot:\n%s\n", file, withLineNumbers(want), withLineNumbers(got))
 	}
 }

@@ -151,6 +151,25 @@ func ParseGOEXPERIMENT(goos, goarch, goexp string) (*ExperimentFlags, error) {
 	if flags.RegabiArgs && !flags.RegabiWrappers {
 		return nil, fmt.Errorf("GOEXPERIMENT regabiargs requires regabiwrappers")
 	}
+	// These experiments only apply to arm64 targets, including when they
+	// are enabled by default in a cross-compiling toolchain.
+	if goarch != "arm64" {
+		flags.PageShift14 = false
+		flags.GreenTeaPrefetch = false
+	}
+	// Windows and iOS use 4 MiB heap arenas, smaller than the 8 MiB page
+	// allocator chunks under pageshift14.
+	if goos == "windows" || goos == "ios" {
+		flags.PageShift14 = false
+	}
+	// MemEqualOpt is only supported on arm64.
+	if goarch != "arm64" {
+		flags.MemEqualOpt = false
+	}
+	// GreenTeaRoute is only supported on arm64.
+	if goarch != "arm64" {
+		flags.GreenTeaRoute = false
+	}
 	// The size-specialized allocators in runtime/malloc_generated.go are
 	// generated against the tiny block size in runtime/_mkmalloc: each
 	// mallocgcTinySizeN zeroes exactly gc.TinySize bytes and reports the

@@ -224,3 +224,63 @@ func TestIsFIPSVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestPageShift14Platforms(t *testing.T) {
+	for _, tc := range []struct {
+		goos, goarch string
+		on           bool
+	}{
+		{"linux", "arm64", true},
+		{"darwin", "arm64", true},
+		{"android", "arm64", true},
+		{"windows", "arm64", false},
+		{"ios", "arm64", false},
+		{"linux", "amd64", false},
+		{"linux", "386", false},
+	} {
+		flags, err := ParseGOEXPERIMENT(tc.goos, tc.goarch, "pageshift14")
+		if err != nil {
+			t.Fatalf("ParseGOEXPERIMENT(%s, %s, pageshift14): %v", tc.goos, tc.goarch, err)
+		}
+		if flags.PageShift14 != tc.on {
+			t.Errorf("ParseGOEXPERIMENT(%s, %s, pageshift14).PageShift14 = %v, want %v", tc.goos, tc.goarch, flags.PageShift14, tc.on)
+		}
+	}
+}
+
+func TestPageShift14NEONRoute(t *testing.T) {
+	for _, exp := range []string{
+		"pageshift14,greentearoute", "greentearoute,pageshift14",
+		"pageshift14,greentearoute,greentea16b",
+	} {
+		flags, err := ParseGOEXPERIMENT("linux", "arm64", exp)
+		if err != nil {
+			t.Fatalf("%s: %v", exp, err)
+		}
+		if !flags.PageShift14 || !flags.GreenTeaRoute || !flags.GreenTeaGC {
+			t.Fatalf("%s: route was not kept enabled: %+v", exp, flags.Flags)
+		}
+	}
+	flags, err := ParseGOEXPERIMENT("linux", "amd64", "pageshift14,greentearoute")
+	if err != nil || flags.PageShift14 || flags.GreenTeaRoute {
+		t.Fatalf("amd64: flags=%+v err=%v", flags, err)
+	}
+}
+
+func TestArm64PageShiftAndPrefetch(t *testing.T) {
+	for _, arch := range []string{"arm64", "amd64", "386", "ppc64le"} {
+		for _, exp := range []string{"", "pageshift14", "greenteaprefetch", "pageshift14,greenteaprefetch"} {
+			flags, err := ParseGOEXPERIMENT("linux", arch, exp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if arch == "arm64" {
+				want = exp
+			}
+			if got := flags.String(); got != want {
+				t.Errorf("ParseGOEXPERIMENT(linux, %s, %q) = %q, want %q", arch, exp, got, want)
+			}
+		}
+	}
+}

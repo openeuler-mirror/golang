@@ -11,12 +11,24 @@ const (
 	smallSizeDiv = 8
 	smallSizeMax = 1024
 	largeSizeDiv = 128
-	pageShift    = 13
 	tinySize     = 16
 
-	// Derived constants.
-	pageSize = 1 << pageShift
+	// defaultPageShift is the page shift of the default 8 KiB runtime page.
+	defaultPageShift = 13
 )
+
+// The runtime page size that size classes are generated for. These are
+// variables so that -pageshift=14 can generate the 16 KiB page size class
+// table used by GOEXPERIMENT=pageshift14. Use setPageShift to change them.
+var (
+	pageShift = defaultPageShift
+	pageSize  = 1 << pageShift
+)
+
+func setPageShift(shift int) {
+	pageShift = shift
+	pageSize = 1 << shift
+}
 
 const (
 	maxPtrSize = max(4, 8)
