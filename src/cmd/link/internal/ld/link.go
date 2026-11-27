@@ -101,6 +101,8 @@ type Link struct {
 
 	tramps []loader.Sym // trampolines
 
+	maxTextAlign int32 // cached by maxTextSymAlign, 0 until computed
+
 	compUnits []*sym.CompilationUnit // DWARF compilation units
 	runtimeCU *sym.CompilationUnit   // One of the runtime CUs, the last one seen.
 

@@ -62,6 +62,9 @@ func WriteObjFile(ctxt *Link, b *bio.Writer) {
 	if ctxt.Std {
 		flags |= goobj.ObjFlagStd
 	}
+	if goobj.EnableMappingSymbols {
+		flags |= goobj.ObjFlagMapSyms
+	}
 	h := goobj.Header{
 		Magic:       goobj.Magic,
 		Fingerprint: ctxt.Fingerprint,

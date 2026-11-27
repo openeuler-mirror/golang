@@ -2716,7 +2716,14 @@ func assignAddress(ctxt *Link, sect *sym.Section, n int, s loader.Sym, va uint64
 	align := ldr.SymAlign(s)
 	align = max(align, int32(Funcalign))
 	va = uint64(Rnd(int64(va), int64(align)))
-	if sect.Align < align {
+	// With mapping symbols, arm64 ELF text is split into sections whose
+	// symbol addresses are fixed here, so only raise the alignment of the
+	// section s ends up in, after a possible split below. Raising the
+	// alignment of a section that s then leaves would make
+	// (*Link).address round that section's start past the addresses
+	// already assigned to its symbols.
+	mappingSplit := goobj.EnableMappingSymbols && ctxt.IsARM64() && ctxt.IsELF
+	if !mappingSplit && sect.Align < align {
 		sect.Align = align
 	}
 
@@ -2760,6 +2767,15 @@ func assignAddress(ctxt *Link, sect *sym.Section, n int, s loader.Sym, va uint64
 				sectAlign = ppc64maxFuncalign
 				va = uint64(Rnd(int64(va), ppc64maxFuncalign))
 			}
+			if mappingSplit {
+				// Likewise, start the section at the largest alignment of
+				// any text symbol. A later symbol in the section that
+				// needs more than Funcalign, such as one with PCALIGN $32,
+				// would otherwise raise sect.Align and move the section
+				// start past the addresses of the symbols before it.
+				sectAlign = maxTextSymAlign(ctxt)
+				va = uint64(Rnd(int64(va), int64(sectAlign)))
+			}
 
 			// Set the length for the previous text section
 			sect.Length = va - sect.Vaddr
@@ -2797,6 +2813,10 @@ func assignAddress(ctxt *Link, sect *sym.Section, n int, s loader.Sym, va uint64
 		}
 	}
 
+	if mappingSplit && sect.Align < align {
+		sect.Align = align
+	}
+
 	ldr.SetSymValue(s, 0)
 	for sub := s; sub != 0; sub = ldr.SubSym(sub) {
 		ldr.SetSymValue(sub, ldr.SymValue(sub)+int64(va))
@@ -2808,6 +2828,20 @@ func assignAddress(ctxt *Link, sect *sym.Section, n int, s loader.Sym, va uint64
 	va += funcsize
 
 	return sect, n, va
+}
+
+// maxTextSymAlign returns the largest alignment required by a text
+// symbol, and at least Funcalign. It scans the text symbols once and
+// caches the result, as it is used for every text section split.
+func maxTextSymAlign(ctxt *Link) int32 {
+	if ctxt.maxTextAlign == 0 {
+		maxAlign := int32(Funcalign)
+		for _, s := range ctxt.Textp {
+			maxAlign = max(maxAlign, ctxt.loader.SymAlign(s))
+		}
+		ctxt.maxTextAlign = maxAlign
+	}
+	return ctxt.maxTextAlign
 }
 
 func resetAddress(ctxt *Link, s loader.Sym) {

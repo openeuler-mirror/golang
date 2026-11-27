@@ -286,6 +286,7 @@ const (
 	ObjFlagFromAssembly             // object is from asm src, not go
 	ObjFlagUnlinkable               // unlinkable package (linker will emit an error)
 	ObjFlagStd                      // standard library package
+	ObjFlagMapSyms                  // built with -mappingsymbol: FuncInfo has literal pool info
 )
 
 // Sym.Flag
@@ -872,3 +873,4 @@ func (r *Reader) Shared() bool       { return r.Flags()&ObjFlagShared != 0 }
 func (r *Reader) FromAssembly() bool { return r.Flags()&ObjFlagFromAssembly != 0 }
 func (r *Reader) Unlinkable() bool   { return r.Flags()&ObjFlagUnlinkable != 0 }
 func (r *Reader) Std() bool          { return r.Flags()&ObjFlagStd != 0 }
+func (r *Reader) MapSyms() bool      { return r.Flags()&ObjFlagMapSyms != 0 }
